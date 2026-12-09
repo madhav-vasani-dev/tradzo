@@ -437,6 +437,14 @@
     background: rgba(239, 68, 68, 0.1);
     color: #EF6868;
   }
+  &.long {
+    background: rgba(16, 185, 129, 0.1);
+    color: #10B981;
+  }
+  &.short {
+    background: rgba(239, 68, 68, 0.1);
+    color: #EF6868;
+  }
 }
 
 // Helpers

@@ -196,6 +196,8 @@ def get_pnl_report(
     positions = []
     for d in docs:
         pos = d.to_dict()
+        if pos.get("status") in execution_service.NON_TRADE_STATUSES:
+            continue   # a VWAP entry that never filled is not a trade
         pos["id"] = d.id
         for k, v in list(pos.items()):
             if hasattr(v, "isoformat"):
@@ -251,3 +253,47 @@ async def trigger_kotak_login_all(admin: dict = Depends(get_current_admin)):
     _require_firestore()
     from services import kotak_service
     return await kotak_service.daily_login_all()
+
+
+# ── VWAP Intraday (NSE equity, MIS) ──────────────────────────────────────────
+
+@router.post("/vwap/pre-open-check")
+async def vwap_pre_open_check(admin: dict = Depends(get_current_admin)):
+    """Run the 09:20 VWAP check now: NSE tokens, this month's quantities, broker readiness."""
+    _require_firestore()
+    from services import vwap_execution
+    return await vwap_execution.pre_open_check()
+
+
+@router.get("/vwap/snapshot")
+async def vwap_snapshot(admin: dict = Depends(get_current_admin)):
+    """Today's 15-minute candles with VWAP for the 4 stocks, as the engine sees them now."""
+    _require_firestore()
+    from services import vwap_execution
+    try:
+        return await vwap_execution.debug_snapshot()
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@router.get("/vwap/month-basis")
+async def vwap_month_basis(force: bool = False, current_user: dict = Depends(get_current_user)):
+    """This month's first-trading-day 09:15 opens and 1x quantities (force=true recomputes; admin)."""
+    _require_firestore()
+    from services import vwap_market_data
+    if force:
+        db = firebase_service.get_db()
+        doc = db.collection("users").document(current_user["uid"]).get()
+        data = doc.to_dict() if doc.exists else {}
+        if not (data.get("isAdmin") or data.get("isSuperUser")):
+            raise HTTPException(status_code=403, detail="Admin only.")
+    return await vwap_market_data.month_basis(force=force)
+
+
+@router.post("/trigger-vwap-exit")
+async def trigger_vwap_exit(admin: dict = Depends(get_current_admin)):
+    """Square off every open VWAP Intraday position now (same as the 15:00 exit)."""
+    _require_firestore()
+    from services import vwap_execution
+    summary = await vwap_execution.time_exit()
+    return {"status": "executed_vwap_exit", **summary}

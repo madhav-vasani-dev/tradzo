@@ -123,12 +123,23 @@
         </div>
         <div class="sec-metric">
           <div class="sec-label">Stop-loss</div>
-          <div class="sec-value">{{ strategy.stopLossPercent }}% per leg</div>
+          <div class="sec-value">{{ strategy.stopLossLabel || (strategy.stopLossPercent + '% per leg') }}</div>
         </div>
-        <div class="sec-metric">
-          <div class="sec-label">1 Lot</div>
-          <div class="sec-value">{{ strategy.lotSize }} {{ strategy.lotUnitLabel || 'units' }}</div>
-        </div>
+        @if (strategy.perStockMultiplier) {
+          <div class="sec-metric">
+            <div class="sec-label">1x per stock</div>
+            <div class="sec-value">{{ formatMoney(strategy.capitalPerStock || 0) }} × {{ strategy.leverage || 1 }}x MIS</div>
+          </div>
+          <div class="sec-metric">
+            <div class="sec-label">Stocks</div>
+            <div class="sec-value">{{ stockList }}</div>
+          </div>
+        } @else {
+          <div class="sec-metric">
+            <div class="sec-label">1 Lot</div>
+            <div class="sec-value">{{ strategy.lotSize }} {{ strategy.lotUnitLabel || 'units' }}</div>
+          </div>
+        }
         <div class="sec-metric">
           <div class="sec-label">Exchange</div>
           <div class="sec-value">{{ strategy.exchange || 'NSE' }}</div>

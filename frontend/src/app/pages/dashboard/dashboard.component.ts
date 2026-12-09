@@ -213,6 +213,12 @@ export class DashboardComponent implements OnInit, OnDestroy {
     return formatMoney(value, currency);
   }
 
+  /** "DATAPATTNS 1x · BSE 2x" for per-stock deployments (stocks set to 0 are left out). */
+  stockMultiplesLabel(dep: UserStrategy): string {
+    const parts = Object.entries(dep.stockMultipliers ?? {}).filter(([, m]) => m > 0).map(([s, m]) => `${s} ${m}x`);
+    return parts.join(' · ') || '—';
+  }
+
   /** A position price, preferring the INR-equivalent field when present (prices need decimals). */
   posPrice(pos: any, base: string): string {
     const inr = pos?.[`${base}Inr`];

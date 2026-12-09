@@ -39,6 +39,12 @@ IST = pytz.timezone("Asia/Kolkata")
 
 NIFTY_CODE = "NIFTY_STRADDLE"
 CRUDE_CODE = "CRUDEOILM_STRADDLE"
+VWAP_CODE = "VWAP_INTRADAY"
+# Strategies with their own schedule and exit engine (crude_execution / vwap_execution): the
+# Nifty jobs (11:55 pre-check, 15:29 exit, 15:31 EOD, SL sync) must never touch them.
+SELF_MANAGED_CODES = (CRUDE_CODE, VWAP_CODE)
+# Position statuses that never traded (a VWAP entry reserved but not filled).
+NON_TRADE_STATUSES = ("entry_pending", "entry_failed")
 # Brokers whose positions/orders the engine can read back (reconciliation, net-position checks).
 RECONCILABLE_BROKERS = ("upstox", "jainam", "kotak")
 
@@ -209,9 +215,13 @@ def _pnl_units(pos: dict) -> float:
 
 
 def _pnl(pos: dict, exit_price: float, qty: float | None = None) -> float:
-    """P&L of a SHORT leg closed at `exit_price` (sold at entryPrice)."""
+    """P&L of a position closed at `exit_price`. Option legs are SHORT (sold at entryPrice);
+    a position with side="BUY" (VWAP equity longs) is long."""
     q = float(pos.get("quantity") or 0) if qty is None else float(qty)
-    return (float(pos.get("entryPrice") or 0) - float(exit_price or 0)) * q * _pnl_units(pos)
+    diff = float(pos.get("entryPrice") or 0) - float(exit_price or 0)
+    if str(pos.get("side") or "").upper() == "BUY":
+        diff = -diff
+    return diff * q * _pnl_units(pos)
 
 
 async def _position_ltp(pos: dict, access_token: str | None = None) -> float:
@@ -339,8 +349,8 @@ def pre_entry_check() -> dict:
             skipped += 1
             continue
 
-        # Crude (15:30) has its own pre-check closer to its entry.
-        if dep.get("strategyCode") == CRUDE_CODE:
+        # Crude (15:25) and VWAP (09:20) have their own pre-checks.
+        if dep.get("strategyCode") in SELF_MANAGED_CODES:
             continue
 
         account = accounts.get(dep.get("brokerAccountId", ""))
@@ -1215,7 +1225,7 @@ async def execute_exit(retry: bool = False, strategy_codes: tuple[str, ...] | No
     else:
         open_positions = [
             p for p in position_service.get_exitable_positions_for_date(today)
-            if p.get("strategyCode") != CRUDE_CODE
+            if p.get("strategyCode") not in SELF_MANAGED_CODES
         ]
     if retry:
         open_positions = [p for p in open_positions if p.get("exitFailedAt")]
@@ -1452,7 +1462,8 @@ def eod_cleanup(strategy_codes: tuple[str, ...] | None = None, label: str = "EOD
     if strategy_codes:
         positions = [p for p in positions if p.get("strategyCode") in set(strategy_codes)]
     else:
-        positions = [p for p in positions if p.get("strategyCode") != CRUDE_CODE]
+        positions = [p for p in positions if p.get("strategyCode") not in SELF_MANAGED_CODES]
+    positions = [p for p in positions if p.get("status") not in NON_TRADE_STATUSES]
 
     # Group by userId + strategyId
     user_pnl: dict[str, float] = {}
@@ -1496,6 +1507,15 @@ def _squareoff_lock(user_strategy_id: str) -> asyncio.Lock:
     return lock
 
 
+def _deployment_code(user_strategy_id: str) -> str | None:
+    try:
+        doc = firebase_service.get_db().collection("userStrategies").document(user_strategy_id).get()
+        return (doc.to_dict() or {}).get("strategyCode") if doc.exists else None
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Could not read deployment %s: %s", user_strategy_id, exc)
+        return None
+
+
 async def square_off_single_deployment(user_strategy_id: str) -> dict:
     """Square off open positions for a single userStrategy deployment immediately.
 
@@ -1510,6 +1530,10 @@ async def _square_off_single_deployment(user_strategy_id: str) -> dict:
     today = _today()
     paper = firebase_service.is_paper_trading()
     all_positions = position_service.get_open_positions_for_user_strategy(user_strategy_id, today)
+    if any(p.get("strategyCode") == VWAP_CODE for p in all_positions) or _deployment_code(user_strategy_id) == VWAP_CODE:
+        # Equity longs AND shorts — closed by the VWAP engine (side-aware), not by a blanket BUY.
+        from services import vwap_execution
+        return await vwap_execution.square_off_deployment(user_strategy_id)
     # "closing" is included so an exit abandoned by a crashed request can be retried.
     open_positions = [
         p for p in all_positions
@@ -1707,7 +1731,9 @@ async def sync_order_statuses() -> dict:
         return {"status": "skipping_crude_entry_exit_minute"}
 
     today = _today()
-    open_positions = position_service.get_open_positions_for_date(today)
+    # VWAP positions have no broker stop order: their stops are run by vwap_execution.
+    open_positions = [p for p in position_service.get_open_positions_for_date(today)
+                      if p.get("strategyCode") != VWAP_CODE]
     if now.hour >= 18 and not any(p.get("strategyCode") == CRUDE_CODE for p in open_positions):
         return {"status": "outside_market_hours", "hour": now.hour}
 

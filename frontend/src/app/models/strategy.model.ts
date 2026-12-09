@@ -78,6 +78,31 @@ export interface Strategy {
   contractNotional?: number;
   /** Symbol of the underlying used with contractNotional (e.g. 'BTC'). */
   underlyingSymbol?: string;
+  /**
+   * Multi-stock strategies (e.g. VWAP Intraday): the user sets a multiple PER STOCK at deploy
+   * time instead of one lot multiplier. 0 = don't trade that stock.
+   */
+  perStockMultiplier?: boolean;
+  /** The stock universe for a per-stock strategy. */
+  stocks?: StrategyStock[];
+  /** Cash per stock at 1x (₹5,000 for VWAP Intraday). */
+  capitalPerStock?: number;
+  /** Intraday leverage (5 = MIS 5x) — buying power per stock = capitalPerStock × leverage. */
+  leverage?: number;
+  /** Human-readable stop-loss rule when it isn't a flat % (shown instead of stopLossPercent). */
+  stopLossLabel?: string;
+}
+
+export interface StrategyStock {
+  symbol: string;
+  name?: string;
+}
+
+/** This month's sizing basis for a per-stock strategy, from GET /execution/vwap/month-basis. */
+export interface StockMonthBasis {
+  firstDay: string;   // 'YYYY-MM-DD' — first trading day of the month
+  open: number;       // that day's 09:15 candle open
+  qty1x: number;      // quantity at 1x
 }
 
 /** Status of a deployed strategy for a user throughout the trading day. */
@@ -102,9 +127,11 @@ export interface UserStrategy {
   stoppedAt?: any | null;
   /** Settlement/display currency for this deployment. Falls back to 'INR' when absent. */
   currency?: string;
+  /** Per-stock multiples for per-stock strategies, e.g. { BSE: 2, GMDCLTD: 0 }. */
+  stockMultipliers?: Record<string, number>;
 }
 
-/** A single open/closed option leg for a user's deployed strategy. */
+/** A single open/closed leg: an option leg, or an equity position (VWAP Intraday). */
 export interface Position {
   id: string;
   date: string;             // 'YYYY-MM-DD'
@@ -116,16 +143,24 @@ export interface Position {
   broker: string;
   instrumentKey: string;
   symbol: string;
-  optionType: 'CE' | 'PE';
-  strike: number;
-  expiry: string;
+  optionType: 'CE' | 'PE' | null;
+  strike: number | null;
+  expiry: string | null;
+  /** Equity positions: 'BUY' = long, 'SELL' = short. Option legs (absent) are short. */
+  side?: 'BUY' | 'SELL';
+  /** Equity positions: the per-stock multiple the quantity was sized with. */
+  stockMultiple?: number;
+  /** VWAP Intraday trailing stop (also mirrored into slPrice once armed). */
+  trailSl?: number | null;
+  trailStep?: number;
+  peakPrice?: number | null;
   quantity: number;
   lots: number;
   entryPrice: number;
   slPrice: number;
   entryOrderId: string;
   slOrderId: string;
-  status: 'open' | 'sl_hit' | 'squared_off' | 'error';
+  status: 'open' | 'closing' | 'sl_hit' | 'squared_off' | 'error' | 'entry_pending' | 'entry_failed';
   exitReason: string | null;
   exitOrderId: string | null;
   exitPrice: number | null;

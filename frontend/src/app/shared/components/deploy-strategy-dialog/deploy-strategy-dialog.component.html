@@ -32,7 +32,7 @@
         </div>
         <div class="step-label">
           @if (step === 1) { Select Broker }
-          @if (step === 2) { Set Multiplier }
+          @if (step === 2) { {{ perStock ? 'Set Per-Stock Multiple' : 'Set Multiplier' }} }
           @if (step === 3) { Confirm }
         </div>
       </div>
@@ -105,8 +105,71 @@
     }
 
 
+    <!-- Step 2 (per-stock strategies): a multiple for each stock -->
+    @if (currentStep === 2 && perStock) {
+      <div class="step-panel animate-fade-in">
+        <p class="step-description">
+          Choose a multiple for each stock. 1x = {{ formatMoney(capitalPerStock) }} cash
+          × {{ leverage }}x MIS = {{ formatMoney(capitalPerStock * leverage) }} buying power. Set 0 to skip a stock.
+        </p>
+
+        <div class="stock-mult-list">
+          @for (st of strategy.stocks; track st.symbol) {
+            <div class="stock-mult-row" [class.off]="!stockMultipliers[st.symbol]">
+              <div class="stock-info">
+                <div class="stock-symbol">{{ st.symbol }}</div>
+                <div class="stock-meta">
+                  @if (stockMultipliers[st.symbol]) {
+                    {{ formatMoney(capitalPerStock * (stockMultipliers[st.symbol] || 0)) }} cash
+                    @if (stockQty(st.symbol) !== null) {
+                      · {{ stockQty(st.symbol) }} shares this month
+                    } @else if (loadingBasis) {
+                      · sizing…
+                    }
+                  } @else {
+                    Not traded
+                  }
+                </div>
+              </div>
+              <div class="stock-controls">
+                <div class="multiplier-chips">
+                  @for (opt of STOCK_MULTIPLIER_OPTIONS; track opt) {
+                    <button
+                      type="button"
+                      class="multiplier-chip small"
+                      [class.active]="stockMultipliers[st.symbol] === opt"
+                      (click)="setStockMultiplier(st.symbol, opt)"
+                    >{{ opt === 0 ? 'Off' : opt + 'x' }}</button>
+                  }
+                </div>
+                <input
+                  type="number"
+                  class="stock-mult-input"
+                  [ngModel]="stockMultipliers[st.symbol]"
+                  (ngModelChange)="setStockMultiplier(st.symbol, $event)"
+                  min="0"
+                  [max]="MAX_STOCK_MULTIPLIER"
+                  step="1"
+                  [attr.aria-label]="st.symbol + ' multiple'"
+                />
+              </div>
+            </div>
+          }
+        </div>
+
+        <div class="capital-preview-card">
+          <div class="preview-label">Total Cash Required (MIS margin):</div>
+          <div class="preview-value">{{ formatMoney(deployedCapital) }}</div>
+          <div class="preview-subtext">
+            {{ selectedStockCount }} stock(s) | Buying power {{ formatMoney(deployedCapital * leverage) }}
+            | Qty fixed monthly from the 1st trading day's 09:15 open
+          </div>
+        </div>
+      </div>
+    }
+
     <!-- Step 2: Set Multiplier -->
-    @if (currentStep === 2) {
+    @if (currentStep === 2 && !perStock) {
       <div class="step-panel animate-fade-in">
         <p class="step-description">
           Select the lot multiplier to scale your deployment capital.
@@ -186,10 +249,26 @@
             <span class="confirm-label">Broker</span>
             <span class="confirm-value">{{ selectedBroker?.broker | titlecase }} ({{ selectedBroker?.displayName }})</span>
           </div>
-          <div class="confirm-row">
-            <span class="confirm-label">Lot Multiplier</span>
-            <span class="confirm-value">{{ multiplier }}x ({{ multiplier * strategy.lotSize }} {{ unitLabel }})</span>
-          </div>
+          @if (perStock) {
+            @for (st of strategy.stocks; track st.symbol) {
+              <div class="confirm-row">
+                <span class="confirm-label">{{ st.symbol }}</span>
+                <span class="confirm-value">
+                  @if (stockMultipliers[st.symbol]) {
+                    {{ stockMultipliers[st.symbol] }}x
+                    @if (stockQty(st.symbol) !== null) { ({{ stockQty(st.symbol) }} shares) }
+                  } @else {
+                    Off
+                  }
+                </span>
+              </div>
+            }
+          } @else {
+            <div class="confirm-row">
+              <span class="confirm-label">Lot Multiplier</span>
+              <span class="confirm-value">{{ multiplier }}x ({{ multiplier * strategy.lotSize }} {{ unitLabel }})</span>
+            </div>
+          }
           <div class="confirm-row highlight">
             <span class="confirm-label">Total Capital Deployed</span>
             <span class="confirm-value amount-display">{{ formatMoney(deployedCapital) }}</span>

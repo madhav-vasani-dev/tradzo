@@ -16,7 +16,7 @@ import {
 } from '@angular/fire/firestore';
 import { Observable } from 'rxjs';
 import { map } from 'rxjs/operators';
-import { Strategy, UserStrategy, Position } from '../../models/strategy.model';
+import { Strategy, UserStrategy, Position, StockMonthBasis } from '../../models/strategy.model';
 import { BrokerName } from '../../models/broker-account.model';
 import { BACKEND_BASE_URL } from '../config';
 import { Auth } from '@angular/fire/auth';
@@ -112,6 +112,7 @@ export class StrategyService {
     brokerName: BrokerName,
     deployedAmount: number,
     multiplier: number,
+    stockMultipliers?: Record<string, number>,
   ): Promise<void> {
     const userStrategyRef = collection(this.firestore, 'userStrategies');
     await addDoc(userStrategyRef, {
@@ -123,6 +124,7 @@ export class StrategyService {
       brokerName,
       deployedAmount,
       multiplier,
+      ...(stockMultipliers ? { stockMultipliers } : {}),
       status: 'enabled',
       statusUpdatedAt: serverTimestamp(),
       deployedAt: serverTimestamp(),
@@ -143,13 +145,32 @@ export class StrategyService {
     return docData(ref) as Observable<{ paperTrading: boolean; updatedByName?: string }>;
   }
 
+  /**
+   * This month's sizing basis for VWAP Intraday: each stock's first-trading-day 09:15 open and
+   * its 1x quantity. Empty object when the backend can't tell yet (e.g. before 09:15 on the 1st).
+   */
+  async getVwapMonthBasis(): Promise<Record<string, StockMonthBasis>> {
+    try {
+      const token = await this.auth.currentUser?.getIdToken();
+      const res = await fetch(`${BACKEND_BASE_URL}/execution/vwap/month-basis`, {
+        headers: { 'Authorization': `Bearer ${token}` }
+      });
+      if (!res.ok) return {};
+      return await res.json();
+    } catch {
+      return {};
+    }
+  }
+
   /** Get all positions for a user on a specific date (defaults to today) */
   getUserPositions(userId: string, dateStr?: string): Observable<Position[]> {
     const today = dateStr || new Date().toISOString().split('T')[0];
     const ref = collection(this.firestore, 'positions');
     const q = query(ref, where('userId', '==', userId), where('date', '==', today));
     return (collectionData(q, { idField: 'id' }) as Observable<Position[]>).pipe(
-      map(positions => [...positions]
+      map(positions => positions
+        // a VWAP entry that was reserved but never filled is not a position
+        .filter(p => p.status !== 'entry_failed' && p.status !== 'entry_pending')
         .sort((a, b) => this.entryMillis(a) - this.entryMillis(b))
       )
     );

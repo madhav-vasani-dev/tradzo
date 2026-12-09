@@ -350,7 +350,10 @@ async def mark_open_positions() -> dict:
         entry = float(pos.get("entryPrice") or 0.0)
         qty = float(pos.get("quantity") or 0)
         units = float(pos.get("pnlMultiplier") or 1.0)    # e.g. 10 barrels per Kotak MCX lot
-        pnl = round((entry - ltp) * qty * units, 6)   # every leg is short
+        diff = entry - ltp                            # option legs are short …
+        if str(pos.get("side") or "").upper() == "BUY":
+            diff = -diff                              # … VWAP equity longs are not
+        pnl = round(diff * qty * units, 6)
 
         # Deliberately NOT `pnl`: that field is the booked result written by the exit
         # paths. Marking into a separate field means a mark can never land on top of a

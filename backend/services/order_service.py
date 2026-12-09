@@ -89,26 +89,40 @@ def _is_delivery() -> bool:
     return str(getattr(settings, "equity_product", "delivery")).lower() != "intraday"
 
 
-def upstox_product() -> str:
+def _intraday(product: str | None) -> bool:
+    """True for an explicit intraday/MIS product; None falls back to `settings.equity_product`."""
+    if product is None:
+        return not _is_delivery()
+    return str(product).lower() in ("intraday", "mis", "i")
+
+
+def upstox_product(product: str | None = None) -> str:
     """Upstox product code: "D" = delivery/carry-forward, "I" = intraday."""
-    return "D" if _is_delivery() else "I"
+    return "I" if _intraday(product) else "D"
 
 
-def jainam_product() -> str:
+def jainam_product(product: str | None = None) -> str:
     """Jainam (XTS) product code: "NRML" = carry-forward, "MIS" = intraday."""
-    return "NRML" if _is_delivery() else "MIS"
+    return "MIS" if _intraday(product) else "NRML"
 
 
-def kotak_product(exchange: str | None = "NSE") -> str:
+def kotak_product(exchange: str | None = "NSE", product: str | None = None) -> str:
     """Kotak Neo product: NRML (carry-forward) / MIS. Kotak does not allow MIS in commodity
     options, so MCX legs are always NRML."""
     if _is_mcx(exchange):
         return "NRML"
-    return "NRML" if _is_delivery() else "MIS"
+    return "MIS" if _intraday(product) else "NRML"
+
+
+def _is_cash(exchange: str | None) -> bool:
+    """NSE cash market (equity) — exchange "NSE_EQ"."""
+    return str(exchange or "").upper() in ("NSE_EQ", "NSECM", "NSE_CM")
 
 
 def jainam_segment(exchange: str | None) -> str:
-    return "MCXFO" if _is_mcx(exchange) else "NSEFO"
+    if _is_mcx(exchange):
+        return "MCXFO"
+    return "NSECM" if _is_cash(exchange) else "NSEFO"
 
 
 # ── Stop-loss price helpers ───────────────────────────────────────────────────
@@ -344,6 +358,7 @@ async def _order_fill_state(access_token: str, order_id: str, broker: str) -> di
 async def _submit_limit(
     access_token: str, instrument_key: str, quantity: int, side: str,
     price: float | None, tag: str, broker: str, exchange: str = "NSE",
+    product: str | None = None,
 ) -> str:
     """Send one order and return the broker order id.
 
@@ -361,7 +376,7 @@ async def _submit_limit(
         seg, _tok, sym = kotak_service.parse_instrument_key(instrument_key)
         return await kotak_service.place_order(
             access_token, segment=seg, trading_symbol=sym, side=side, quantity=quantity,
-            order_type="L", price=price, product=kotak_product(exchange),
+            order_type="L", price=price, product=kotak_product(exchange, product),
             validity=limit_tif, tag=tag,
         )
 
@@ -370,7 +385,7 @@ async def _submit_limit(
         resp = await jainam_service.place_order(access_token, {
             "exchangeSegment": jainam_segment(exchange),
             "exchangeInstrumentID": int(instrument_key),
-            "productType": jainam_product(),
+            "productType": jainam_product(product),
             "orderType": "Market" if is_market else "Limit",
             "orderSide": side,
             "timeInForce": "DAY" if is_market else limit_tif,
@@ -390,7 +405,7 @@ async def _submit_limit(
         "quantity": quantity,
         "order_type": "MARKET" if is_market else "LIMIT",
         "transaction_type": side,
-        "product": upstox_product(),
+        "product": upstox_product(product),
         "validity": "DAY" if is_market else limit_tif,
         "price": 0 if is_market else price,    # Upstox requires price=0 for MARKET (UDAPI1008)
         "disclosed_quantity": 0,
@@ -455,8 +470,13 @@ async def _place_protected(
     ltp_fn=None,
     reference_fallback: float = 0.0,
     exchange: str = "NSE",
+    product: str | None = None,
+    tick: float | None = None,
 ) -> dict:
     """Fill `quantity` and verify it, retrying on a miss.
+
+    `product` overrides `settings.equity_product` ("intraday" → MIS); `tick` overrides the price
+    grid for protected limits (NSE equities have price-banded ticks).
 
     order_style "market": plain MARKET orders. "limit": IOC limits priced past the LTP,
     with the buffer doubling each attempt.
@@ -470,7 +490,7 @@ async def _place_protected(
     attempts = int(getattr(settings, "order_max_attempts", 4))
     timeout = float(getattr(settings, "order_status_timeout_seconds", 3.0))
     use_market = str(getattr(settings, "order_style", "market")).lower() != "limit"
-    tick = tick_for(exchange)
+    tick = float(tick) if tick else tick_for(exchange)
     if _is_mcx(exchange) or broker == "kotak":
         use_market = False
     if _is_mcx(exchange):
@@ -510,7 +530,7 @@ async def _place_protected(
 
         try:
             order_id = await _submit_limit(access_token, instrument_key, remaining, side, price, attempt_tag,
-                                           broker, exchange)
+                                           broker, exchange, product)
         except Exception as exc:  # noqa: BLE001 — outcome ambiguous (timeout) or rejected: stop, don't stack orders
             raise _fail(f"order submit failed on attempt {attempt + 1}: {exc}", ambiguous=True) from exc
         order_ids.append(order_id)
@@ -570,6 +590,8 @@ async def place_sell_market(
     ltp_fn=None,
     ref_fallback: float = 0.0,
     exchange: str = "NSE",
+    product: str | None = None,
+    tick: float | None = None,
 ) -> dict:
     """Sell (short) an instrument "at market" (verified fill; see settings.order_style).
 
@@ -611,6 +633,8 @@ async def place_sell_market(
         ltp_fn=ltp_fn,
         reference_fallback=ref_fallback,
         exchange=exchange,
+        product=product,
+        tick=tick,
     )
 
 
@@ -904,6 +928,8 @@ async def place_buy_market(
     ltp_fn=None,
     ref_fallback: float = 0.0,
     exchange: str = "NSE",
+    product: str | None = None,
+    tick: float | None = None,
 ) -> dict:
     """Buy (square-off a short leg) "at market" (verified fill; see settings.order_style).
 
@@ -945,6 +971,8 @@ async def place_buy_market(
         ltp_fn=ltp_fn,
         reference_fallback=ref_fallback,
         exchange=exchange,
+        product=product,
+        tick=tick,
     )
 
 

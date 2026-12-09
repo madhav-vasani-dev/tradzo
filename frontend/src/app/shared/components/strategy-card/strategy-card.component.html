@@ -23,10 +23,17 @@
       <div class="metric-value">{{ strategy.exitTime }}</div>
       <div class="metric-label">Exit</div>
     </div>
-    <div class="metric">
-      <div class="metric-value">{{ strategy.stopLossPercent }}%</div>
-      <div class="metric-label">SL / leg</div>
-    </div>
+    @if (strategy.perStockMultiplier) {
+      <div class="metric">
+        <div class="metric-value">{{ strategy.stocks?.length || 0 }}</div>
+        <div class="metric-label">Stocks · MIS</div>
+      </div>
+    } @else {
+      <div class="metric">
+        <div class="metric-value">{{ strategy.stopLossPercent }}%</div>
+        <div class="metric-label">SL / leg</div>
+      </div>
+    }
     <div class="metric">
       <div class="metric-value">{{ strategy.exchange || 'NSE' }}</div>
       <div class="metric-label">Live only</div>

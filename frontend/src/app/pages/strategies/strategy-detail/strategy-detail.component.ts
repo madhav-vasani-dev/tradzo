@@ -181,6 +181,11 @@ export class StrategyDetailComponent implements OnInit, OnDestroy {
   }
 
   /** Format money in the strategy's currency (or an explicit override). */
+  /** "DATAPATTNS, GODFRYPHLP, …" for per-stock strategies. */
+  get stockList(): string {
+    return (this.strategy?.stocks ?? []).map(s => s.symbol).join(', ');
+  }
+
   formatMoney(value: number, currency?: CurrencyCode): string {
     return fmtMoney(value, currency ?? this.strategy?.currency);
   }
@@ -218,14 +223,20 @@ export class StrategyDetailComponent implements OnInit, OnDestroy {
         config.brokerAccountId,
         config.brokerName,
         config.deployedAmount,
-        config.multiplier
+        config.multiplier,
+        config.stockMultipliers
       );
 
       this.isDeployed = true;
+      const perStock = config.stockMultipliers
+        ? Object.entries(config.stockMultipliers).filter(([, v]) => v > 0).map(([s, v]) => `${s} ${v}x`).join(', ')
+        : '';
       this.messageService.add({
         severity: 'success',
         summary: 'Strategy Deployed!',
-        detail: `${config.strategy.name} deployed successfully with ${config.multiplier}x lot multiplier.`,
+        detail: perStock
+          ? `${config.strategy.name} deployed successfully with per-stock multiples: ${perStock}.`
+          : `${config.strategy.name} deployed successfully with ${config.multiplier}x lot multiplier.`,
         life: 6000
       });
     } catch (err: any) {

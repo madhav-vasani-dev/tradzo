@@ -160,8 +160,8 @@ export class PnlComponent implements OnInit {
       p.date,
       p.symbol,
       p.broker.toUpperCase(),
-      p.optionType,
-      p.strike,
+      this.positionType(p),
+      p.strike ?? '—',
       p.entryPriceInr ?? p.entryPrice,
       (p.exitPriceInr ?? p.exitPrice) ?? '—',
       p.quantity,
@@ -203,6 +203,12 @@ export class PnlComponent implements OnInit {
 
   formatMoney(value: number | null | undefined, currency?: CurrencyCode): string {
     return formatMoney(value, currency, { decimals: 2 });
+  }
+
+  /** "CE"/"PE" for option legs; "LONG"/"SHORT" for equity positions (VWAP Intraday). */
+  positionType(pos: any): string {
+    if (pos?.side) return pos.side === 'BUY' ? 'LONG' : 'SHORT';
+    return pos?.optionType ?? '—';
   }
 
   /** A position price, preferring the INR-equivalent field when present. */

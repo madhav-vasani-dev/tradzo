@@ -259,6 +259,57 @@ CRUDE_OIL_MINI_DOC = {
 }
 
 
+VWAP_INTRADAY_DOC = {
+    "id": "vwap-intraday-stocks",
+    "name": "VWAP Intraday Stocks",
+    "strategyCode": "VWAP_INTRADAY",
+    "description": (
+        "Intraday VWAP trend strategy on 4 NSE stocks (DATAPATTNS, GODFRYPHLP, GMDCLTD, BSE) using "
+        "15-minute candles and MIS (5x). Goes LONG when 2 consecutive 15-minute candles close above "
+        "VWAP, SHORT when 2 close below — checked at the 58th second of each candle from 09:44:58 to "
+        "14:44:58, max 1 trade per stock per day. Exits on whichever comes first: 2 completed "
+        "15-minute closes back across VWAP, a step trailing stop (breakeven at +0.5%, +0.75% locked "
+        "at +1.5%, then 1% below the peak from +2.5%) checked on every 1-minute close, or the "
+        "15:00 square-off. Quantity is fixed for the month from the first trading day's 09:15 open."
+    ),
+    "category": "Equity",
+    "instrumentType": "NSE Equity Intraday (MIS 5x)",
+    "riskLevel": "Medium",
+    "isVisible": True,
+    "minimumAmount": 20000.0,          # ₹5,000 × 4 stocks at 1x
+    "lotSize": 1,
+    "lotUnitLabel": "shares",
+    "stopLossPercent": 0,
+    "stopLossLabel": "VWAP (2 closes) + step trail",
+    "entryTime": "09:45",
+    "exitTime": "15:00",
+    "exchange": "NSE",
+    "supportedBrokers": ["upstox", "kotak", "jainam"],
+    "currency": "INR",
+    "perStockMultiplier": True,
+    "capitalPerStock": 5000,
+    "leverage": 5,
+    "stocks": [
+        {"symbol": "DATAPATTNS", "name": "Data Patterns (India) Ltd."},
+        {"symbol": "GODFRYPHLP", "name": "Godfrey Phillips India Ltd."},
+        {"symbol": "GMDCLTD", "name": "Gujarat Mineral Development Corporation Ltd."},
+        {"symbol": "BSE", "name": "BSE Ltd."},
+    ],
+    "noBacktest": True,
+    "equityNote": "No backtest report yet for this strategy.",
+    "tags": ["Equity", "Intraday", "VWAP", "MIS", "Trend Following", "Long/Short"],
+    "performance": {
+        "cagr": 0, "sharpeRatio": 0, "maxDrawdown": 0, "winRate": 0, "totalTrades": 0,
+        "avgTradeReturn": 0, "avgTradeDurationMinutes": 0, "profitFactor": 0, "calmarRatio": 0,
+        "expectancy": 0, "backtestStartDate": "", "backtestEndDate": "",
+        "monthlyReturns": [], "yearlyReturns": [], "equityCurve": [],
+    },
+    "createdAt": datetime.now(IST),
+    "updatedAt": datetime.now(IST),
+    "createdByUid": "system",
+}
+
+
 def seed():
     print("Initialising Firebase…")
     init_firebase()
@@ -273,6 +324,10 @@ def seed():
     crude_ref = db.collection("strategies").document("crude-oil-mini-straddle")
     crude_ref.set(CRUDE_OIL_MINI_DOC)
     print("[OK] Created/updated strategies/crude-oil-mini-straddle (MCX CRUDEOILM)")
+
+    # ── strategies/vwap-intraday-stocks ────────────────────────────────────
+    db.collection("strategies").document("vwap-intraday-stocks").set(VWAP_INTRADAY_DOC)
+    print("[OK] Created/updated strategies/vwap-intraday-stocks (NSE equity, MIS)")
 
     # ── settings/tradingMode ──────────────────────────────────────────────
     settings_ref = db.collection("settings").document("tradingMode")

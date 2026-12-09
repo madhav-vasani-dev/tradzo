@@ -17,6 +17,14 @@ Crude Oil Mini — MCX CRUDEOILM straddle (Mon–Fri):
   +3m       execute_crude_exit (last retry, before the close)
   +4m       eod_cleanup_crude
 
+VWAP Intraday — 4 NSE stocks, MIS (Mon–Fri):
+  09:20               vwap_pre_open      — NSE tokens, this month's quantities, broker checks
+  09:44:57–14:59:57   vwap_checkpoint    — every minute: stage at :57, prices + orders at :58
+                                           (1-min trailing stop; 15-min VWAP stop + entries)
+  15:00:00            vwap_time_exit     — square off everything still open
+  15:00:30, 15:02     vwap_time_exit (retry)
+  15:05               vwap_eod
+
 Kotak Neo (Mon–Fri):
   08:45     kotak_daily_login     — fresh TOTP + MPIN session for every connected account
 
@@ -36,7 +44,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 
 from config import IST, settings
-from services import crude_execution, execution_service, kotak_service
+from services import crude_execution, execution_service, kotak_service, vwap_execution
 
 log = logging.getLogger("tradzo.scheduler")
 
@@ -210,6 +218,48 @@ def start_scheduler() -> AsyncIOScheduler | None:
             id=f"eod_cleanup_crude_{sid}",
             replace_existing=True,
         )
+
+    # ── VWAP Intraday (NSE equity, MIS) ───────────────────────────────────
+    _scheduler.add_job(
+        _run_async(vwap_execution.pre_open_check),
+        CronTrigger(day_of_week=_WEEKDAYS, hour=9, minute=20, timezone=IST),
+        id="vwap_pre_open",
+        replace_existing=True,
+        misfire_grace_time=300,
+    )
+    # Two triggers cover 09:44:57 … 14:59:57. Each run stages at :57 and acts at :58; a run that
+    # starts more than 2 s late is dropped rather than acting on a stale minute.
+    for job_id, hour, minute in (("vwap_checkpoint_open", "9", "44-59"), ("vwap_checkpoint", "10-14", "*")):
+        _scheduler.add_job(
+            _run_async(vwap_execution.run_checkpoint),
+            CronTrigger(day_of_week=_WEEKDAYS, hour=hour, minute=minute, second=57, timezone=IST),
+            id=job_id,
+            replace_existing=True,
+            misfire_grace_time=2,
+            max_instances=1,
+            coalesce=True,
+        )
+    _scheduler.add_job(
+        _run_async(vwap_execution.time_exit),
+        CronTrigger(day_of_week=_WEEKDAYS, hour=15, minute=0, second=0, timezone=IST),
+        id="vwap_time_exit",
+        replace_existing=True,
+        misfire_grace_time=45,
+    )
+    for job_id, minute, second in (("vwap_time_exit_retry", 0, 30), ("vwap_time_exit_last_retry", 2, 0)):
+        _scheduler.add_job(
+            _run_async(lambda: vwap_execution.time_exit(retry=True)),
+            CronTrigger(day_of_week=_WEEKDAYS, hour=15, minute=minute, second=second, timezone=IST),
+            id=job_id,
+            replace_existing=True,
+            misfire_grace_time=30,
+        )
+    _scheduler.add_job(
+        _run_sync(vwap_execution.eod_summary),
+        CronTrigger(day_of_week=_WEEKDAYS, hour=15, minute=5, timezone=IST),
+        id="vwap_eod",
+        replace_existing=True,
+    )
 
     _scheduler.start()
     log.info("Scheduler started (IST) with %d jobs.", len(_scheduler.get_jobs()))

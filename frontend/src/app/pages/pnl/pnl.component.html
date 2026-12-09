@@ -175,9 +175,13 @@
               <span class="broker-badge" [class]="pos.broker">{{ pos.broker | uppercase }}</span>
             </div>
             <div class="td col-type" data-label="Type">
-              <span class="option-type-badge" [class]="pos.optionType">{{ pos.optionType }}</span>
+              @if (pos.side) {
+                <span class="option-type-badge" [class]="pos.side === 'BUY' ? 'long' : 'short'">{{ positionType(pos) }}</span>
+              } @else {
+                <span class="option-type-badge" [class]="pos.optionType">{{ pos.optionType }}</span>
+              }
             </div>
-            <div class="td col-strike" data-label="Strike">{{ pos.strike }}</div>
+            <div class="td col-strike" data-label="Strike">{{ pos.strike ?? '—' }}</div>
             <div class="td col-price" data-label="Avg Entry">{{ posPrice(pos, 'entryPrice') }}</div>
             <div class="td col-price" data-label="Avg Exit">{{ pos.exitPrice ? posPrice(pos, 'exitPrice') : '—' }}</div>
             <div class="td col-qty" data-label="Qty">{{ pos.quantity }}</div>

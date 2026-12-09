@@ -128,6 +128,10 @@ export class StrategiesComponent implements OnInit, OnDestroy {
     this.showDeployDialog = true;
   }
 
+  private describeStockMultiples(m: Record<string, number>): string {
+    return Object.entries(m).filter(([, v]) => v > 0).map(([s, v]) => `${s} ${v}x`).join(', ');
+  }
+
   async onDeployed(config: DeployConfig) {
     // A deployment creates a userStrategy that trades real money — never run two at once.
     if (this.isDeploying) return;
@@ -152,13 +156,16 @@ export class StrategiesComponent implements OnInit, OnDestroy {
         config.brokerAccountId,
         config.brokerName,
         config.deployedAmount,
-        config.multiplier
+        config.multiplier,
+        config.stockMultipliers
       );
 
       this.messageService.add({
         severity: 'success',
         summary: 'Strategy Deployed!',
-        detail: `${config.strategy.name} deployed successfully. Code: ${config.strategyCode}, Multiplier: ${config.multiplier}x.`,
+        detail: config.stockMultipliers
+          ? `${config.strategy.name} deployed successfully with per-stock multiples: ${this.describeStockMultiples(config.stockMultipliers)}.`
+          : `${config.strategy.name} deployed successfully. Code: ${config.strategyCode}, Multiplier: ${config.multiplier}x.`,
         life: 6000
       });
     } catch (err: any) {
