@@ -427,3 +427,45 @@ def test_gap_day_decision_and_snapshot(monkeypatch, quotes, expected_basis, expe
     snap = run(mcx.kotak_snapshot("h", day, basis=d["basis"]))
     assert snap["expiry"] == "2026-11-17" and snap["atm_strike"] == expected_atm
     assert "Using" in mcx.describe_decision(d).replace("using", "Using")
+
+
+@pytest.mark.parametrize("day,expected", [
+    (date(2026, 10, 30), "23:24"),   # US summer time — MCX closes 23:30
+    (date(2026, 11, 2), "23:50"),    # first Monday after the US clock change (MCX 23:55 close)
+    (date(2026, 12, 9), "23:50"),
+    (date(2027, 3, 12), "23:50"),    # Friday before the March change
+    (date(2027, 3, 15), "23:24"),    # Monday after it
+])
+def test_seasonal_exit_time(day, expected):
+    assert crude_execution.exit_time_for(day) == expected
+
+
+def test_inactive_exit_slot_does_nothing(monkeypatch):
+    monkeypatch.setattr(crude_execution, "exit_time", lambda: "23:50")
+    called = []
+
+    async def fake_exit(**k):
+        called.append(k)
+        return {"closed": 0, "failed": 0}
+    monkeypatch.setattr(crude_execution.ex, "execute_exit", fake_exit)
+    out = run(crude_execution.execute_crude_exit(slot="23:24"))
+    assert "inactive" in out["skipped"] and not called
+    run(crude_execution.execute_crude_exit(slot="23:50"))
+    assert called and called[0]["label"] == "23:50"
+
+
+def test_scheduler_registers_both_exit_slots(monkeypatch):
+    import scheduler
+    monkeypatch.setattr(settings, "enable_scheduler", True)
+    scheduler._scheduler = None
+
+    async def go():
+        s = scheduler.start_scheduler()
+        try:
+            return {j.id for j in s.get_jobs()}
+        finally:
+            scheduler.shutdown_scheduler()
+    ids = run(go())
+    for sid in ("2324", "2350"):
+        assert {f"execute_crude_exit_{sid}", f"execute_crude_exit_retry_{sid}",
+                f"execute_crude_exit_last_retry_{sid}", f"eod_cleanup_crude_{sid}"} <= ids

@@ -225,7 +225,8 @@ CRUDE_OIL_MINI_DOC = {
         "Sells the ATM MCX Crude Oil Mini (CRUDEOILM) Call + Put at 15:30 IST every trading day. "
         "The ATM strike is taken from the 15:30 price of the same-month CRUDEOILM futures. Each "
         "leg gets a 20% stop-loss (stop-limit order) placed right after entry, and anything still "
-        "open is squared off at 23:24 IST. Monthly options; no trade on the options' expiry day. "
+        "open is squared off at 23:24 IST (23:50 IST in winter, when MCX closes at 23:55). "
+        "Monthly options; no trade on the options' expiry day. "
         "On the days after options expiry until the futures expiry, the ATM is taken from the "
         "current- or next-month futures, whichever gives the more balanced call/put premiums."
     ),
@@ -238,7 +239,7 @@ CRUDE_OIL_MINI_DOC = {
     "lotUnitLabel": "barrels",
     "stopLossPercent": 20,
     "entryTime": "15:30",
-    "exitTime": "23:24",
+    "exitTime": "23:24 / 23:50",
     "exchange": "MCX",
     "supportedBrokers": ["kotak", "upstox", "jainam"],
     "currency": "INR",

@@ -6,10 +6,12 @@
                                      set deployments "ready"
   15:29:45  execute_crude_entry    — pre-stage, then SELL ATM CE + PE at 15:30:00 sharp and
                                      place a 20 % stop-limit on each leg
-  23:24     execute_crude_exit     — cancel stop-losses, buy back open legs
-  23:24:30  execute_crude_exit(retry=True)
-  23:27     execute_crude_exit(retry=True) — last chance before the 23:30 close
-  23:28     eod_cleanup_crude      — day summary for the crude legs
+  Exit follows MCX's seasonal close: 23:24 in US summer time (close 23:30),
+  23:50 in US winter time (close 23:55):
+  X         execute_crude_exit     — cancel stop-losses, buy back open legs
+  X+30s     execute_crude_exit(retry=True)
+  X+3m      execute_crude_exit(retry=True) — last chance before the close
+  X+4m      eod_cleanup_crude      — day summary for the crude legs
 
 The fill / stop-loss / persistence / exit machinery is shared with the Nifty engine
 (`execution_service._fire_and_protect`, `execution_service.execute_exit`); this module only
@@ -20,7 +22,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from datetime import timedelta
+from datetime import date, datetime, timedelta
+
+import pytz
 
 from config import settings
 from services import execution_service as ex
@@ -37,8 +41,34 @@ def entry_time() -> str:
     return str(getattr(settings, "crude_entry_time", "15:30"))
 
 
+_NEW_YORK = pytz.timezone("America/New_York")
+
+
+def is_us_summer_time(day: date) -> bool:
+    """True while the US observes daylight saving on `day` (MCX then closes at 23:30 IST).
+
+    MCX switches its evening close the Monday after the US clock change (e.g. 9 Mar and
+    2 Nov 2026); checking New York at midday gives exactly those trading days.
+    """
+    noon = _NEW_YORK.localize(datetime(day.year, day.month, day.day, 12, 0))
+    return bool(noon.dst())
+
+
+def exit_time_for(day: date) -> str:
+    if is_us_summer_time(day):
+        return str(getattr(settings, "crude_exit_time_summer", "23:24"))
+    return str(getattr(settings, "crude_exit_time_winter", "23:50"))
+
+
 def exit_time() -> str:
-    return str(getattr(settings, "crude_exit_time", "23:24"))
+    """Today's crude exit time (IST): 23:24 in US summer time, 23:50 in US winter time."""
+    return exit_time_for(datetime.now(ex.IST).date())
+
+
+def exit_slots() -> list[str]:
+    """Every exit time the scheduler must register (one fires per day, the other no-ops)."""
+    return sorted({str(getattr(settings, "crude_exit_time_summer", "23:24")),
+                   str(getattr(settings, "crude_exit_time_winter", "23:50"))})
 
 
 # ── 15:25 — pre-entry check ───────────────────────────────────────────────────
@@ -423,11 +453,18 @@ def _size_kotak(item: dict, snap: dict) -> None:
             order["extra"]["marketDataKey"] = md_key
 
 
-# ── 23:24 — exit ──────────────────────────────────────────────────────────────
+# ── 23:24 (summer) / 23:50 (winter) — exit ───────────────────────────────────
 
-async def execute_crude_exit(retry: bool = False) -> dict:
-    return await ex.execute_exit(retry=retry, strategy_codes=(CRUDE_CODE,), label=exit_time())
+async def execute_crude_exit(retry: bool = False, slot: str | None = None) -> dict:
+    """Square off crude legs. `slot` is the scheduler's exit time; a job whose slot is not
+    today's seasonal exit time does nothing (both seasons' jobs are registered)."""
+    today_exit = exit_time()
+    if slot and slot != today_exit:
+        return {"closed": 0, "failed": 0, "skipped": f"slot {slot} inactive (today's exit {today_exit})"}
+    return await ex.execute_exit(retry=retry, strategy_codes=(CRUDE_CODE,), label=today_exit)
 
 
-def eod_cleanup_crude() -> dict:
+def eod_cleanup_crude(slot: str | None = None) -> dict:
+    if slot and slot != exit_time():
+        return {"skipped": f"slot {slot} inactive"}
     return ex.eod_cleanup(strategy_codes=(CRUDE_CODE,), label="CRUDE EOD")

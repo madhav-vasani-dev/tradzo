@@ -1695,13 +1695,14 @@ async def _square_off_single_deployment(user_strategy_id: str) -> dict:
 async def sync_order_statuses() -> dict:
     """Sync order status for active open positions to catch stop-loss triggers."""
     now = _now_ist()
-    # Trading window: Nifty 12:00–15:29, Crude 15:30–23:24.
+    # Trading window: Nifty 12:00–15:29, Crude 15:30–23:24 (23:50 in US winter time).
     if now.hour < 12:
         return {"status": "outside_market_hours", "hour": now.hour}
     if now.hour == 12 and now.minute == 0:
         return {"status": "skipping_exact_entry"}
     crude_entry_h, crude_entry_m = (int(x) for x in str(getattr(settings, "crude_entry_time", "15:30")).split(":"))
-    crude_exit_h, crude_exit_m = (int(x) for x in str(getattr(settings, "crude_exit_time", "23:24")).split(":"))
+    from services import crude_execution
+    crude_exit_h, crude_exit_m = (int(x) for x in crude_execution.exit_time().split(":"))
     if (now.hour, now.minute) in ((crude_entry_h, crude_entry_m), (crude_exit_h, crude_exit_m)):
         return {"status": "skipping_crude_entry_exit_minute"}
 

@@ -11,10 +11,11 @@ Nifty straddle (Mon–Fri):
 Crude Oil Mini — MCX CRUDEOILM straddle (Mon–Fri):
   15:25     pre_entry_check_crude — Kotak logins, warm MCX instruments, status="ready"
   15:29:45  execute_crude_entry   — pre-stage, then sell ATM CE + PE at 15:30:00 + 20% SL
-  23:24     execute_crude_exit    — cancel SL orders, square off remaining
-  23:24:30  execute_crude_exit (retry)
-  23:27     execute_crude_exit (last retry, before the 23:30 close)
-  23:28     eod_cleanup_crude
+  23:24     execute_crude_exit    — cancel SL orders, square off remaining (US summer time;
+  23:50                             23:50 in US winter time when MCX closes at 23:55)
+  +30s      execute_crude_exit (retry)
+  +3m       execute_crude_exit (last retry, before the close)
+  +4m       eod_cleanup_crude
 
 Kotak Neo (Mon–Fri):
   08:45     kotak_daily_login     — fresh TOTP + MPIN session for every connected account
@@ -173,38 +174,42 @@ def start_scheduler() -> AsyncIOScheduler | None:
         replace_existing=True,
         misfire_grace_time=10,
     )
-    cx_h, cx_m = _hm(crude_execution.exit_time())
-    _scheduler.add_job(
-        _run_async(crude_execution.execute_crude_exit),
-        CronTrigger(day_of_week=_WEEKDAYS, hour=cx_h, minute=cx_m, timezone=IST),
-        id="execute_crude_exit",
-        replace_existing=True,
-        misfire_grace_time=45,
-    )
-    _scheduler.add_job(
-        _run_async(lambda: crude_execution.execute_crude_exit(retry=True)),
-        CronTrigger(day_of_week=_WEEKDAYS, hour=cx_h, minute=cx_m, second=30, timezone=IST),
-        id="execute_crude_exit_retry",
-        replace_existing=True,
-        misfire_grace_time=20,
-    )
-    # Last-chance pass ~3 min later — still before the 23:30 MCX close (US summer time) —
-    # for any leg whose exit failed twice; an MCX leg left open carries overnight (NRML).
-    late = datetime(2000, 1, 1, cx_h, cx_m) + timedelta(minutes=3)
-    _scheduler.add_job(
-        _run_async(lambda: crude_execution.execute_crude_exit(retry=True)),
-        CronTrigger(day_of_week=_WEEKDAYS, hour=late.hour, minute=late.minute, timezone=IST),
-        id="execute_crude_exit_last_retry",
-        replace_existing=True,
-        misfire_grace_time=30,
-    )
-    eod_at = datetime(2000, 1, 1, cx_h, cx_m) + timedelta(minutes=4)
-    _scheduler.add_job(
-        _run_sync(crude_execution.eod_cleanup_crude),
-        CronTrigger(day_of_week=_WEEKDAYS, hour=eod_at.hour, minute=eod_at.minute, timezone=IST),
-        id="eod_cleanup_crude",
-        replace_existing=True,
-    )
+    # Exit: both seasons' slots are registered (23:24 US summer / 23:50 US winter); each job
+    # checks the date and only the slot matching today's MCX close acts.
+    for slot in crude_execution.exit_slots():
+        cx_h, cx_m = _hm(slot)
+        sid = slot.replace(":", "")
+        _scheduler.add_job(
+            _run_async(lambda s=slot: crude_execution.execute_crude_exit(slot=s)),
+            CronTrigger(day_of_week=_WEEKDAYS, hour=cx_h, minute=cx_m, timezone=IST),
+            id=f"execute_crude_exit_{sid}",
+            replace_existing=True,
+            misfire_grace_time=45,
+        )
+        _scheduler.add_job(
+            _run_async(lambda s=slot: crude_execution.execute_crude_exit(retry=True, slot=s)),
+            CronTrigger(day_of_week=_WEEKDAYS, hour=cx_h, minute=cx_m, second=30, timezone=IST),
+            id=f"execute_crude_exit_retry_{sid}",
+            replace_existing=True,
+            misfire_grace_time=20,
+        )
+        # Last-chance pass 3 min later — still before the MCX close — for any leg whose exit
+        # failed twice; an MCX leg left open carries overnight (NRML).
+        late = datetime(2000, 1, 1, cx_h, cx_m) + timedelta(minutes=3)
+        _scheduler.add_job(
+            _run_async(lambda s=slot: crude_execution.execute_crude_exit(retry=True, slot=s)),
+            CronTrigger(day_of_week=_WEEKDAYS, hour=late.hour, minute=late.minute, timezone=IST),
+            id=f"execute_crude_exit_last_retry_{sid}",
+            replace_existing=True,
+            misfire_grace_time=30,
+        )
+        eod_at = datetime(2000, 1, 1, cx_h, cx_m) + timedelta(minutes=4)
+        _scheduler.add_job(
+            _run_sync(lambda s=slot: crude_execution.eod_cleanup_crude(slot=s)),
+            CronTrigger(day_of_week=_WEEKDAYS, hour=eod_at.hour, minute=eod_at.minute, timezone=IST),
+            id=f"eod_cleanup_crude_{sid}",
+            replace_existing=True,
+        )
 
     _scheduler.start()
     log.info("Scheduler started (IST) with %d jobs.", len(_scheduler.get_jobs()))

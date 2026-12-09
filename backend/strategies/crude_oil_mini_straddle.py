@@ -10,7 +10,8 @@ Contract : nearest monthly option expiry after today. NO trade on the options ex
 Stop-loss: 20 % above each leg's actual fill price, rounded UP to the next whole rupee,
            placed at the broker as a BUY stop-LIMIT
            (MCX options take no stop-market orders) right after the entry fills.
-Exit     : 23:24:00 IST — cancel the open stop-losses and buy back whatever is still open.
+Exit     : 23:24:00 IST in US summer time (MCX closes 23:30), 23:50:00 IST in US winter time
+           (MCX closes 23:55) — cancel the open stop-losses and buy back whatever is still open.
 
 Contract : 1 lot = 10 barrels (MCX spec). Prices are per barrel, so P&L = Δprice × barrels.
 Capital  : ~₹60,000 margin per lot (short straddle, Oct 2026).

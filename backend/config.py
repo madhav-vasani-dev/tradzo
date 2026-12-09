@@ -90,10 +90,14 @@ class Settings(BaseSettings):
     # MCX Crude Oil Mini (CRUDEOILM) straddle.
     # Master switch for NEW crude entries. Set CRUDE_TRADING_ENABLED=false to stop all crude
     # entries (e.g. while brokers have MCX API orders disabled). Exits still run, so any leg
-    # that is already open is still closed at 23:24.
+    # that is already open is still closed at the exit time.
     crude_trading_enabled: bool = True
     crude_entry_time: str = "15:30"
-    crude_exit_time: str = "23:24"
+    # Exit time follows MCX's seasonal close (it moves with US daylight saving):
+    #   US summer time (MCX closes 23:30) → exit at crude_exit_time_summer
+    #   US winter time (MCX closes 23:55) → exit at crude_exit_time_winter
+    crude_exit_time_summer: str = "23:24"
+    crude_exit_time_winter: str = "23:50"
     # No crude entry on a CRUDEOILM options expiry day.
     crude_skip_option_expiry_day: bool = True
     # MCX only accepts DAY validity (no IOC), so a protected limit order rests for this long
