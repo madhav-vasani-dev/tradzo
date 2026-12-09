@@ -94,10 +94,8 @@ class Settings(BaseSettings):
     crude_trading_enabled: bool = True
     crude_entry_time: str = "15:30"
     crude_exit_time: str = "23:24"
-    # Contract selection near option expiry: trade the nearest option expiry that is at least
-    # this many calendar days away. 1 = roll to next month ON expiry day (never trade the
-    # expiring contract); 0 = trade the expiring contract through its expiry day.
-    crude_min_days_to_expiry: int = 1
+    # No crude entry on a CRUDEOILM options expiry day.
+    crude_skip_option_expiry_day: bool = True
     # MCX only accepts DAY validity (no IOC), so a protected limit order rests for this long
     # before it is cancelled and re-priced.
     mcx_order_wait_seconds: float = 4.0

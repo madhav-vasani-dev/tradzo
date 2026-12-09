@@ -3,10 +3,17 @@
 ATM rule: CRUDEOILM options are options on FUTURES, so the ATM strike is the listed strike
 nearest the LTP of the futures contract of the same month as the option (never spot).
 
-Contract selection (`crude_min_days_to_expiry`, default 1): trade the nearest option expiry at
-least that many calendar days away — with 1 the strategy never sells the contract that expires
-today (brokers block NRML entries in expiring MCX options and the legs would devolve into
-futures if an exit failed), it rolls to next month on expiry day.
+Contract selection
+------------------
+* Options expiry day: NO trade (`crude_skip_option_expiry_day`, default on).
+* Otherwise trade the nearest option expiry after today.
+* "Gap" days — after the month's options have expired but on/before that month's FUTURES expiry
+  (MCX options expire ~2 business days before their futures): the only options are next month's,
+  but two futures trade. Two candidate ATM strikes are formed — one from the current-month futures
+  price, one from the next-month futures price — and the one whose CE and PE premiums (next-month
+  options) are closest to each other wins. That comparison is made early (15:25 pre-check, see
+  `decide_basis`) and only the choice of futures is carried to 15:30, where the ATM strike is taken
+  from that futures' live price — so the entry itself is never delayed.
 
 Two sources, same output shape (`snapshot`):
   * Upstox — the public MCX instrument file (Upstox has no MCX option-chain API) + Upstox LTPs
@@ -39,12 +46,15 @@ UNITS_PER_LOT = 10
 
 # ── Pure selection helpers (unit-tested) ──────────────────────────────────────
 
-def pick_option_expiry(expiries: list[date], today: date, min_days: int | None = None) -> date:
-    if min_days is None:
-        min_days = int(getattr(settings, "crude_min_days_to_expiry", 1))
-    cands = sorted(e for e in set(expiries) if (e - today).days >= max(0, min_days))
+class NoTradeToday(RuntimeError):
+    """The strategy must not trade today (e.g. options expiry day)."""
+
+
+def pick_option_expiry(expiries: list[date], today: date) -> date:
+    """Nearest option expiry strictly after today (expiry day itself is never traded)."""
+    cands = sorted(e for e in set(expiries) if e > today)
     if not cands:
-        raise RuntimeError(f"No {UNDERLYING} option expiry ≥ {min_days} day(s) after {today} "
+        raise RuntimeError(f"No {UNDERLYING} option expiry after {today} "
                            f"(available: {sorted(set(expiries))[:6]})")
     return cands[0]
 
@@ -55,6 +65,44 @@ def pick_future_expiry(fut_expiries: list[date], option_expiry: date) -> date:
     if not cands:
         raise RuntimeError(f"No {UNDERLYING} futures expiring on/after option expiry {option_expiry}")
     return cands[0]
+
+
+def plan_contracts(option_expiries: list[date], fut_expiries: list[date], today: date) -> dict:
+    """Which contracts today's entry uses.
+
+    Returns {"option_expiry", "paired_fut", "current_fut", "gap"}:
+      paired_fut  — the futures underlying the chosen options (normal ATM basis)
+      current_fut — the nearest futures still trading today
+      gap         — True on the days after this month's options expired, up to and including
+                    this month's futures expiry; then both futures are ATM candidates.
+    Raises NoTradeToday on an options expiry day.
+    """
+    opts = sorted(set(option_expiries))
+    futs = sorted(set(fut_expiries))
+    if today in opts and getattr(settings, "crude_skip_option_expiry_day", True):
+        raise NoTradeToday(f"{today:%d %b %Y} is a {UNDERLYING} options expiry day — no trade today.")
+    expiry = pick_option_expiry(opts, today - timedelta(days=0 if getattr(
+        settings, "crude_skip_option_expiry_day", True) else 1))
+    paired = pick_future_expiry(futs, expiry)
+    current = next((f for f in futs if f >= today), paired)
+    gap = current < paired
+    return {"option_expiry": expiry, "paired_fut": paired, "current_fut": current, "gap": gap}
+
+
+def choose_basis(cur: dict | None, nxt: dict) -> str:
+    """Pick the ATM basis on a gap day: "current" or "paired" (next-month futures).
+
+    Each candidate is {"strike", "ce", "pe"} — the ATM strike from that futures price and the
+    next-month CE/PE premiums at it. The candidate whose CE and PE are closest wins; ties, a
+    missing price or identical strikes keep the normal (paired) basis.
+    """
+    if not cur or cur["strike"] == nxt["strike"]:
+        return "paired"
+    if min(cur["ce"], cur["pe"]) <= 0:
+        return "paired"
+    if min(nxt["ce"], nxt["pe"]) <= 0:
+        return "current"
+    return "current" if abs(cur["ce"] - cur["pe"]) < abs(nxt["ce"] - nxt["pe"]) else "paired"
 
 
 def nearest_strike(price: float, strikes: list[float]) -> float:
@@ -152,14 +200,21 @@ def _upstox_index(rows: list[dict]) -> tuple[dict, dict]:
     return opts, futs
 
 
-async def upstox_snapshot(today: date | None = None) -> dict:
+async def _upstox_plan(today: date) -> tuple[dict, dict, dict]:
+    rows = await upstox_instruments()
+    opts, futs = _upstox_index(rows)
+    plan = plan_contracts(list(opts), list(futs), today)
+    return plan, opts, futs
+
+
+async def upstox_snapshot(today: date | None = None, basis: str = "paired") -> dict:
     from services import market_data_service
 
     today = today or _ist_today()
-    rows = await upstox_instruments()
-    opts, futs = _upstox_index(rows)
-    expiry = pick_option_expiry(list(opts), today)
-    fut_exp = pick_future_expiry(list(futs), expiry)
+    plan, opts, futs = await _upstox_plan(today)
+    expiry = plan["option_expiry"]
+    use_current = basis == "current" and plan["gap"]
+    fut_exp = plan["current_fut"] if use_current else plan["paired_fut"]
     fut = futs[fut_exp]
     fut_key = fut["instrument_key"]
 
@@ -188,10 +243,43 @@ async def upstox_snapshot(today: date | None = None) -> dict:
         "ce_ltp": leg_ltps.get(ce["instrument_key"], 0.0),
         "pe_ltp": leg_ltps.get(pe["instrument_key"], 0.0),
         "lot_size": int(float(ce.get("lot_size") or 0) or 0),
+        "basis": "current" if use_current else "paired",
+        "gap": plan["gap"],
     }
-    log.info("CRUDEOILM (Upstox): fut %s=%.2f → ATM %s, option expiry %s, CE %.2f PE %.2f",
-             snap["fut_symbol"], fut_price, atm, snap["expiry"], snap["ce_ltp"], snap["pe_ltp"])
+    log.info("CRUDEOILM (Upstox): fut %s=%.2f → ATM %s, option expiry %s, CE %.2f PE %.2f [basis %s]",
+             snap["fut_symbol"], fut_price, atm, snap["expiry"], snap["ce_ltp"], snap["pe_ltp"], snap["basis"])
     return snap
+
+
+async def _upstox_decide(today: date) -> dict:
+    from services import market_data_service
+
+    plan, opts, futs = await _upstox_plan(today)
+    out = {"date": today.isoformat(), "plan": {k: (v.isoformat() if isinstance(v, date) else v)
+                                               for k, v in plan.items()}, "basis": "paired", "source": "upstox"}
+    if not plan["gap"]:
+        return out
+    chain = {k: v for k, v in opts[plan["option_expiry"]].items() if "CE" in v and "PE" in v}
+    cur_key = futs[plan["current_fut"]]["instrument_key"]
+    nxt_key = futs[plan["paired_fut"]]["instrument_key"]
+    fut_ltps = await market_data_service.get_ltps([cur_key, nxt_key])
+    cands = {}
+    for name, key in (("current", cur_key), ("paired", nxt_key)):
+        price = fut_ltps.get(key, 0.0)
+        if price > 0:
+            k = nearest_strike(price, list(chain))
+            cands[name] = {"fut_price": price, "strike": k,
+                           "ce_key": chain[k]["CE"]["instrument_key"], "pe_key": chain[k]["PE"]["instrument_key"]}
+    if "paired" not in cands:
+        raise RuntimeError("No LTP for next-month CRUDEOILM futures")
+    opt_ltps = await market_data_service.get_ltps(
+        [c[x] for c in cands.values() for x in ("ce_key", "pe_key")])
+    for c in cands.values():
+        c["ce"] = opt_ltps.get(c["ce_key"], 0.0)
+        c["pe"] = opt_ltps.get(c["pe_key"], 0.0)
+    out["candidates"] = cands
+    out["basis"] = choose_basis(cands.get("current"), cands["paired"])
+    return out
 
 
 def upstox_key_for(expiry: str, strike: float, option_type: str) -> str | None:
@@ -206,48 +294,63 @@ def upstox_key_for(expiry: str, strike: float, option_type: str) -> str | None:
 
 # ── Kotak source ──────────────────────────────────────────────────────────────
 
-async def _kotak_future(handle, option_expiry: date) -> tuple[str, str, float, date]:
-    """(neoSymbol, trading symbol, LTP, expiry) of the CRUDEOILM future for that month."""
+async def _kotak_futures(handle) -> dict[date, tuple[str, str, float]]:
+    """{expiry: (neoSymbol, trading symbol, LTP)} for the listed CRUDEOILM futures."""
     from services import kotak_service
 
+    out: dict[date, tuple[str, str, float]] = {}
     chain = await kotak_service.option_chain(handle, exchange=KOTAK_SEGMENT, underlying=UNDERLYING,
                                              instrument_type="fut")
-    futs = []
     for f in chain.get("fut") or []:
         inst = f.get("inst") or f.get("instrument") or {}
         exp = _parse_date(inst.get("expiryDt"))
-        ltp = kotak_service._num((f.get("quote") or {}).get("ltp"))
         if exp:
-            futs.append((exp, str(inst.get("neoSymbol") or ""), str(inst.get("symbol") or ""), ltp))
-    if not futs:
-        # Fall back to the expiries API + a single-contract futures chain.
-        fut_exps = [d for d in (_parse_date(e) for e in await kotak_service.expiries(
-            handle, UNDERLYING, KOTAK_SEGMENT, "fut")) if d]
-        fexp = pick_future_expiry(fut_exps, option_expiry)
-        chain = await kotak_service.option_chain(handle, exchange=KOTAK_SEGMENT, underlying=UNDERLYING,
-                                                 instrument_type="fut", expiry=fexp.isoformat())
-        for f in chain.get("fut") or []:
-            inst = f.get("inst") or f.get("instrument") or {}
-            futs.append((fexp, str(inst.get("neoSymbol") or ""), str(inst.get("symbol") or ""),
-                         kotak_service._num((f.get("quote") or {}).get("ltp"))))
-    fexp = pick_future_expiry([f[0] for f in futs], option_expiry)
-    neo, sym, ltp, _ = next((f[1], f[2], f[3], f[0]) for f in futs if f[0] == fexp)
+            out[exp] = (str(inst.get("neoSymbol") or ""), str(inst.get("symbol") or ""),
+                        kotak_service._num((f.get("quote") or {}).get("ltp")))
+    if not out:
+        # Fall back to the expiries API + one single-contract futures chain per expiry.
+        for e in await kotak_service.expiries(handle, UNDERLYING, KOTAK_SEGMENT, "fut"):
+            fexp = _parse_date(e)
+            if not fexp:
+                continue
+            ch = await kotak_service.option_chain(handle, exchange=KOTAK_SEGMENT, underlying=UNDERLYING,
+                                                  instrument_type="fut", expiry=fexp.isoformat())
+            for f in ch.get("fut") or []:
+                inst = f.get("inst") or f.get("instrument") or {}
+                out[fexp] = (str(inst.get("neoSymbol") or ""), str(inst.get("symbol") or ""),
+                             kotak_service._num((f.get("quote") or {}).get("ltp")))
+    return out
+
+
+async def _kotak_fut_ltp(handle, futs: dict, fexp: date) -> tuple[str, str, float]:
+    from services import kotak_service
+
+    neo, sym, ltp = futs[fexp]
     if ltp <= 0 and neo:
-        q = await kotak_service.quotes_ltp(handle, [neo])
-        ltp = q.get(neo, 0.0)
+        ltp = (await kotak_service.quotes_ltp(handle, [neo])).get(neo, 0.0)
     if ltp <= 0:
         raise RuntimeError(f"No LTP for {UNDERLYING} futures {sym or fexp}")
-    return neo, sym, ltp, fexp
+    return neo, sym, ltp
 
 
-async def kotak_snapshot(handle, today: date | None = None) -> dict:
+async def _kotak_plan(handle, today: date) -> tuple[dict, dict]:
+    from services import kotak_service
+
+    exps = [d for d in (_parse_date(e) for e in await kotak_service.expiries(
+        handle, UNDERLYING, KOTAK_SEGMENT, "option")) if d]
+    futs = await _kotak_futures(handle)
+    return plan_contracts(exps, list(futs), today), futs
+
+
+async def kotak_snapshot(handle, today: date | None = None, basis: str = "paired") -> dict:
     from services import kotak_service
 
     today = today or _ist_today()
-    exps = [d for d in (_parse_date(e) for e in await kotak_service.expiries(
-        handle, UNDERLYING, KOTAK_SEGMENT, "option")) if d]
-    expiry = pick_option_expiry(exps, today)
-    fut_neo, fut_sym, fut_price, fut_exp = await _kotak_future(handle, expiry)
+    plan, futs = await _kotak_plan(handle, today)
+    expiry = plan["option_expiry"]
+    use_current = basis == "current" and plan["gap"]
+    fut_exp = plan["current_fut"] if use_current else plan["paired_fut"]
+    fut_neo, fut_sym, fut_price = await _kotak_fut_ltp(handle, futs, fut_exp)
 
     chain = await kotak_service.option_chain(handle, exchange=KOTAK_SEGMENT, underlying=UNDERLYING,
                                              expiry=expiry.isoformat(), count=40)
@@ -272,11 +375,94 @@ async def kotak_snapshot(handle, today: date | None = None) -> dict:
         "pe_ltp": pe["ltp"],
         "lot_size": lot,
         "multiplier": mult,
+        "basis": "current" if use_current else "paired",
+        "gap": plan["gap"],
     }
     log.info("CRUDEOILM (Kotak): fut %s=%.2f → ATM %s, option expiry %s, CE %s %.2f, PE %s %.2f, "
-             "mktLot=%s multiplier=%s", fut_sym, fut_price, atm, snap["expiry"], ce["symbol"], ce["ltp"],
-             pe["symbol"], pe["ltp"], lot, mult)
+             "mktLot=%s multiplier=%s [basis %s]", fut_sym, fut_price, atm, snap["expiry"], ce["symbol"],
+             ce["ltp"], pe["symbol"], pe["ltp"], lot, mult, snap["basis"])
     return snap
+
+
+async def _kotak_decide(handle, today: date) -> dict:
+    from services import kotak_service
+
+    plan, futs = await _kotak_plan(handle, today)
+    out = {"date": today.isoformat(), "plan": {k: (v.isoformat() if isinstance(v, date) else v)
+                                               for k, v in plan.items()}, "basis": "paired", "source": "kotak"}
+    if not plan["gap"]:
+        return out
+    chain = await kotak_service.option_chain(handle, exchange=KOTAK_SEGMENT, underlying=UNDERLYING,
+                                             expiry=plan["option_expiry"].isoformat(), count=40)
+    strikes = {k: v for k, v in kotak_service.chain_strikes(chain).items() if "CE" in v and "PE" in v}
+    cands = {}
+    for name, fexp in (("current", plan["current_fut"]), ("paired", plan["paired_fut"])):
+        try:
+            _, _, price = await _kotak_fut_ltp(handle, futs, fexp)
+        except RuntimeError:
+            continue
+        k = nearest_strike(price, list(strikes))
+        cands[name] = {"fut_price": price, "strike": k, "ce": strikes[k]["CE"]["ltp"], "pe": strikes[k]["PE"]["ltp"]}
+    if "paired" not in cands:
+        raise RuntimeError("No LTP for next-month CRUDEOILM futures")
+    out["candidates"] = cands
+    out["basis"] = choose_basis(cands.get("current"), cands["paired"])
+    return out
+
+
+# ── Daily basis decision (made at the 15:25 pre-check, reused at 15:30) ──────
+
+_decision: dict = {}
+
+
+def cached_decision(today: date | None = None) -> dict | None:
+    today = today or _ist_today()
+    return _decision.get("value") if _decision.get("date") == today.isoformat() else None
+
+
+async def decide_basis(today: date | None = None, kotak_handle=None) -> dict:
+    """Decide today's contracts and ATM basis once; cached for the entry.
+
+    Raises NoTradeToday on an options expiry day. Uses Upstox data when available, else Kotak.
+    """
+    today = today or _ist_today()
+    errors = []
+    result = None
+    try:
+        result = await _upstox_decide(today)
+    except NoTradeToday:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        errors.append(f"upstox: {exc}")
+    if result is None and kotak_handle:
+        try:
+            result = await _kotak_decide(kotak_handle, today)
+        except NoTradeToday:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"kotak: {exc}")
+    if result is None:
+        raise RuntimeError("Could not decide today's CRUDEOILM contracts — " + "; ".join(errors))
+    _decision.update(date=today.isoformat(), value=result)
+    log.info("CRUDEOILM basis for %s: %s", today, result)
+    return result
+
+
+def describe_decision(d: dict) -> str:
+    plan = d.get("plan", {})
+    if not plan.get("gap"):
+        return (f"options {plan.get('option_expiry')} with futures {plan.get('paired_fut')} "
+                f"(normal day — ATM from that futures at 15:30)")
+    c = d.get("candidates", {})
+
+    def fmt(name):
+        x = c.get(name)
+        if not x:
+            return f"{name}: no price"
+        return (f"{name}-month futures {x['fut_price']:.0f} → ATM {x['strike']:g} "
+                f"(CE {x['ce']:.1f} / PE {x['pe']:.1f}, diff {abs(x['ce'] - x['pe']):.1f})")
+    chosen = "current-month" if d.get("basis") == "current" else "next-month"
+    return f"gap day — {fmt('current')} vs {fmt('paired')} → using {chosen} futures for the ATM at 15:30"
 
 
 def kotak_quantity(lots: int, snap: dict) -> tuple[int, float]:

@@ -1,6 +1,8 @@
 """Crude Oil Mini (MCX CRUDEOILM) straddle — daily jobs (IST, Mon–Fri).
 
   15:25     pre_entry_check_crude  — log in Kotak accounts, warm the MCX instrument cache,
+                                     decide today's contracts (no trade on options expiry
+                                     day; current- vs next-month futures basis on gap days),
                                      set deployments "ready"
   15:29:45  execute_crude_entry    — pre-stage, then SELL ATM CE + PE at 15:30:00 sharp and
                                      place a 20 % stop-limit on each leg
@@ -58,11 +60,29 @@ def pre_entry_check_crude() -> dict:
     accounts = ex._accounts_by_id()
     users = ex._users_by_id()
 
+    from services.kotak_service import run_sync
     try:
-        from services.kotak_service import run_sync
         run_sync(mcx_market_data.upstox_instruments())
     except Exception as exc:  # noqa: BLE001 — Kotak-only setups don't need it
         log.info("Upstox MCX instrument warm-up skipped: %s", exc)
+
+    # Decide today's contracts now, so the 15:30 entry doesn't spend time on it.
+    try:
+        try:
+            decision = run_sync(mcx_market_data.decide_basis())
+        except mcx_market_data.NoTradeToday:
+            raise
+        except Exception:  # noqa: BLE001 — no Upstox data: use a Kotak account's data instead
+            decision = run_sync(mcx_market_data.decide_basis(
+                kotak_handle=_first_kotak_handle(deployments, accounts)))
+        ex._log("pre_entry_check", "Crude contracts today: " + mcx_market_data.describe_decision(decision),
+                "info", date_str=today, metadata={"crudeBasis": decision.get("basis")})
+    except mcx_market_data.NoTradeToday as exc:
+        log.info("Crude pre-entry check: %s", exc)
+        ex._log("pre_entry_check", f"Crude Oil Mini: {exc}", "info", date_str=today)
+        return {"ready": 0, "skipped": len(deployments), "noTrade": True}
+    except Exception as exc:  # noqa: BLE001 — the entry decides again at T-15s
+        log.warning("Crude contract decision failed at pre-check (will retry at entry): %s", exc)
 
     ready = skipped = 0
     for dep in deployments:
@@ -96,6 +116,19 @@ def pre_entry_check_crude() -> dict:
     ex._log("pre_entry_check", f"Crude pre-entry check: {ready} ready, {skipped} skipped.", "info",
             date_str=today, metadata=summary)
     return summary
+
+
+def _first_kotak_handle(deployments: list[dict], accounts: dict) -> str | None:
+    """A session handle from any connected Kotak account of these deployments (for market data)."""
+    from services import kotak_service
+    for dep in deployments:
+        acc = accounts.get(dep.get("brokerAccountId", ""))
+        if acc and acc.get("broker") == "kotak" and acc.get("isConnected"):
+            try:
+                return kotak_service.ensure_session_sync(acc["id"]).to_handle()
+            except Exception as exc:  # noqa: BLE001
+                log.info("Kotak session for %s unavailable for market data: %s", acc["id"], exc)
+    return None
 
 
 # ── 15:30 — entry ─────────────────────────────────────────────────────────────
@@ -261,6 +294,22 @@ async def execute_crude_entry(entry: str | None = None) -> dict:
         except Exception as exc:  # noqa: BLE001
             log.warning("Upstox MCX instruments unavailable: %s", exc)
 
+    # Today's contracts were decided at the 15:25 pre-check; decide now only if that didn't run.
+    decision = mcx_market_data.cached_decision()
+    if decision is None:
+        try:
+            decision = await mcx_market_data.decide_basis(kotak_handle=next(iter(kotak_accounts.values()), None))
+        except mcx_market_data.NoTradeToday as exc:
+            log.info("Crude entry: %s", exc)
+            ex._log("entry_skipped", f"Crude Oil Mini: {exc}", "info", date_str=today)
+            for item in staged:
+                firebase_service.update_user_strategy_status(item["dep"]["id"], "enabled")
+            return {"placed": 0, "failed": 0, "skipped": skipped + len(staged), "noTrade": True}
+        except Exception as exc:  # noqa: BLE001 — fall back to the normal (next-expiry futures) basis
+            log.warning("Crude contract decision failed, using the normal basis: %s", exc)
+            decision = {"basis": "paired"}
+    basis = decision.get("basis", "paired")
+
     # ── T-6s: market snapshot(s) ───────────────────────────────────────────────
     md_lead = max(0, int(getattr(settings, "entry_marketdata_lead_seconds", 6)))
     await ex._sleep_until(target - timedelta(seconds=md_lead), "crude:market-data")
@@ -273,9 +322,9 @@ async def execute_crude_entry(entry: str | None = None) -> dict:
 
     tasks = {}
     if need_upstox:
-        tasks["upstox"] = _safe(mcx_market_data.upstox_snapshot())
+        tasks["upstox"] = _safe(mcx_market_data.upstox_snapshot(basis=basis))
     for acc_id, handle in kotak_accounts.items():
-        tasks[f"kotak:{acc_id}"] = _safe(mcx_market_data.kotak_snapshot(handle))
+        tasks[f"kotak:{acc_id}"] = _safe(mcx_market_data.kotak_snapshot(handle, basis=basis))
     results = dict(zip(tasks, await asyncio.gather(*tasks.values())))
 
     up_snap, up_err = results.get("upstox", (None, None))
@@ -294,7 +343,8 @@ async def execute_crude_entry(entry: str | None = None) -> dict:
     ex._log(
         "entry_started",
         f"{entry} entry — CRUDEOILM {ref['atm_strike']:g} CE+PE | option expiry {ref['expiry']} | "
-        f"fut {ref.get('fut_symbol') or ''} {ref['fut_price']:.2f} | paper={paper_global}",
+        f"fut {ref.get('fut_symbol') or ''} {ref['fut_price']:.2f} | basis {ref.get('basis', basis)} | "
+        f"paper={paper_global}",
         "info", date_str=today, paper=paper_global,
         metadata={"atmStrike": ref["atm_strike"], "expiry": ref["expiry"], "futPrice": ref["fut_price"],
                   "source": ref.get("source")},

@@ -20,13 +20,36 @@ def run(coro):
 
 # ── Pure rules ────────────────────────────────────────────────────────────────
 
-def test_expiry_roll_rule():
-    exps = [date(2026, 10, 15), date(2026, 11, 17), date(2026, 12, 16)]
-    assert mcx.pick_option_expiry(exps, date(2026, 10, 6), 1) == date(2026, 10, 15)
-    assert mcx.pick_option_expiry(exps, date(2026, 10, 14), 1) == date(2026, 10, 15)
-    assert mcx.pick_option_expiry(exps, date(2026, 10, 15), 1) == date(2026, 11, 17)   # expiry day → next month
-    assert mcx.pick_option_expiry(exps, date(2026, 10, 15), 0) == date(2026, 10, 15)   # trade-through mode
-    assert mcx.pick_option_expiry(exps, date(2026, 10, 16), 1) == date(2026, 11, 17)
+OPT_EXPS = [date(2026, 10, 15), date(2026, 11, 17), date(2026, 12, 16)]
+FUT_EXPS = [date(2026, 10, 19), date(2026, 11, 19), date(2026, 12, 18)]
+
+
+def test_no_trade_on_options_expiry_day():
+    with pytest.raises(mcx.NoTradeToday):
+        mcx.plan_contracts(OPT_EXPS, FUT_EXPS, date(2026, 11, 17))
+
+
+def test_normal_day_plan():
+    plan = mcx.plan_contracts(OPT_EXPS, FUT_EXPS, date(2026, 11, 16))       # day before expiry
+    assert plan == {"option_expiry": date(2026, 11, 17), "paired_fut": date(2026, 11, 19),
+                    "current_fut": date(2026, 11, 19), "gap": False}
+    assert not mcx.plan_contracts(OPT_EXPS, FUT_EXPS, date(2026, 11, 20))["gap"]
+
+
+@pytest.mark.parametrize("day", [date(2026, 11, 18), date(2026, 11, 19)])   # Wed + Thu (fut expiry)
+def test_gap_days_compare_both_futures(day):
+    plan = mcx.plan_contracts(OPT_EXPS, FUT_EXPS, day)
+    assert plan == {"option_expiry": date(2026, 12, 16), "paired_fut": date(2026, 12, 18),
+                    "current_fut": date(2026, 11, 19), "gap": True}
+
+
+def test_choose_basis_users_example():
+    cur = {"strike": 7600, "ce": 450, "pe": 550}     # current-month futures 7600 → diff 100
+    nxt = {"strike": 7750, "ce": 525, "pe": 530}     # next-month futures 7750 → diff 5
+    assert mcx.choose_basis(cur, nxt) == "paired"    # use next month's ATM
+    assert mcx.choose_basis({"strike": 7600, "ce": 500, "pe": 503}, nxt) == "current"
+    assert mcx.choose_basis({"strike": 7750, "ce": 1, "pe": 999}, nxt) == "paired"   # same strike
+    assert mcx.choose_basis(None, nxt) == "paired"
 
 
 def test_future_for_option_month():
@@ -55,7 +78,9 @@ def test_kotak_quantity_conventions():
 def test_strategy_rules():
     s = get_strategy("CRUDEOILM_STRADDLE")
     assert s.STOP_LOSS_PCT == 20.0
-    assert s.calculate_sl_price(152.35) == 182.9
+    assert s.calculate_sl_price(152.35) == 183.0      # 182.82 → up to whole rupee
+    assert s.calculate_sl_price(100) == 120.0         # already whole: unchanged
+    assert s.calculate_sl_price(140.01) == 169.0      # 168.012 → 169 (never down)
     legs = s.get_entry_legs({}, 6100, "2026-10-15", 2)
     assert [(l["optionType"], l["quantity"]) for l in legs] == [("CE", 2), ("PE", 2)]
 
@@ -202,6 +227,11 @@ def env(monkeypatch):
     monkeypatch.setattr(settings, "mcx_order_wait_seconds", 0.3)
     monkeypatch.setattr(settings, "order_status_timeout_seconds", 0.3)
     monkeypatch.setattr(mcx, "_ist_today", lambda: date(2026, 10, 6))
+    mcx._decision.clear()
+
+    async def no_upstox(today):
+        raise RuntimeError("no Upstox market-data account in tests")
+    monkeypatch.setattr(mcx, "_upstox_decide", no_upstox)
     return fake, store
 
 
@@ -217,7 +247,7 @@ def test_kotak_entry_then_exit(env):
     assert {o["sym"] for o in sells} == {"CRUDEOILM26OCT6100CE", "CRUDEOILM26OCT6100PE"}
     assert all(o["side"] == "SELL" and o["qty"] == 2 for o in sells)          # 2 lots, mktLot 1
     ce_sl = next(o for o in sls if o["sym"].endswith("CE"))
-    assert ce_sl["side"] == "BUY" and ce_sl["trigger"] == 182.9 and ce_sl["price"] == 201.2
+    assert ce_sl["side"] == "BUY" and ce_sl["trigger"] == 183.0 and ce_sl["price"] == 201.3
 
     pos = sorted(store["positions"].values(), key=lambda p: p["optionType"])
     assert [p["exchange"] for p in pos] == ["MCX", "MCX"]
@@ -348,3 +378,52 @@ def test_daily_reset_keeps_user_disabled_deployments(monkeypatch):
     monkeypatch.setattr(fb, "update_user_strategy_status", lambda i, st: changed.append((i, st)))
     assert fb.reset_all_strategy_statuses_to_enabled() == 2
     assert changed == [("c", "enabled"), ("d", "enabled")]
+
+
+def test_expiry_day_entry_places_nothing(env, monkeypatch):
+    fake, store = env
+    monkeypatch.setattr(mcx, "_ist_today", lambda: date(2026, 10, 15))        # options expiry day
+    out = run(crude_execution.execute_crude_entry(entry=datetime.now(IST).strftime("%H:%M")))
+    assert out.get("noTrade") and out["placed"] == 0 and not fake.orders
+    assert any("expiry day" in l["message"] for l in store["logs"])
+
+
+class GapKotak:
+    """Kotak market data on a gap day: Oct options expired, Oct + Nov futures both trade."""
+
+    def __init__(self, cur_fut, nxt_fut, quotes):
+        self.cur_fut, self.nxt_fut, self.quotes = cur_fut, nxt_fut, quotes
+
+    async def expiries(self, handle, underlying, exchange, instrument_type="option"):
+        return ["2026-10-15", "2026-11-17"]
+
+    async def option_chain(self, handle, *, exchange, underlying, expiry=None, instrument_type="option", count=40):
+        if instrument_type == "fut":
+            return {"fut": [
+                {"inst": {"neoSymbol": "mcx_fo|900", "symbol": "CRUDEOILM26OCTFUT", "expiryDt": "19-OCT-2026"},
+                 "quote": {"ltp": str(self.cur_fut)}},
+                {"inst": {"neoSymbol": "mcx_fo|901", "symbol": "CRUDEOILM26NOVFUT", "expiryDt": "19-NOV-2026"},
+                 "quote": {"ltp": str(self.nxt_fut)}}]}
+        assert expiry == "2026-11-17"
+        rows = {"call": [], "put": [], "common_data": {"mktLot": "1", "multiplier": "10"}}
+        for k, (ce, pe) in self.quotes.items():
+            for side, opt, px in (("call", "CE", ce), ("put", "PE", pe)):
+                rows[side].append({"instrument": {"neoSymbol": f"mcx_fo|{k}{opt}", "symbol": f"CRUDEOILM26NOV{k}{opt}",
+                                                  "optionType": opt, "strikePrice": str(k)}, "quote": {"ltp": str(px)}})
+        return rows
+
+
+@pytest.mark.parametrize("quotes,expected_basis,expected_atm", [
+    ({7600: (450, 550), 7750: (525, 530)}, "paired", 7750.0),     # the user's example → next month
+    ({7600: (500, 503), 7750: (440, 620)}, "current", 7600.0),    # current-month strike is more balanced
+])
+def test_gap_day_decision_and_snapshot(monkeypatch, quotes, expected_basis, expected_atm):
+    fake = GapKotak(7600.0, 7750.0, quotes)
+    monkeypatch.setattr(ks, "expiries", fake.expiries)
+    monkeypatch.setattr(ks, "option_chain", fake.option_chain)
+    day = date(2026, 10, 16)
+    d = run(mcx._kotak_decide("h", day))
+    assert d["plan"]["gap"] and d["basis"] == expected_basis
+    snap = run(mcx.kotak_snapshot("h", day, basis=d["basis"]))
+    assert snap["expiry"] == "2026-11-17" and snap["atm_strike"] == expected_atm
+    assert "Using" in mcx.describe_decision(d).replace("using", "Using")

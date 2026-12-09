@@ -4,9 +4,11 @@ Rules
 -----
 Entry    : 15:30:00 IST (Mon–Fri) — sell the ATM CRUDEOILM Call + Put. ATM is the strike nearest
            the 15:30 LTP of the CRUDEOILM futures contract of the same month as the options.
-Contract : nearest monthly option expiry at least `crude_min_days_to_expiry` days away
-           (default 1 → on the options' expiry day the strategy trades next month).
-Stop-loss: 20 % above each leg's actual fill price, placed at the broker as a BUY stop-LIMIT
+Contract : nearest monthly option expiry after today. NO trade on the options expiry day.
+           On the days after options expiry up to the futures expiry, the ATM is taken from the
+           current- or next-month futures, whichever gives the more balanced CE/PE (decided 15:25).
+Stop-loss: 20 % above each leg's actual fill price, rounded UP to the next whole rupee,
+           placed at the broker as a BUY stop-LIMIT
            (MCX options take no stop-market orders) right after the entry fills.
 Exit     : 23:24:00 IST — cancel the open stop-losses and buy back whatever is still open.
 
@@ -41,12 +43,12 @@ class CrudeOilMiniStraddleStrategy(BaseStrategy):
         ]
 
     def calculate_sl_price(self, entry_price: float) -> float:
-        """SL trigger = entry × 1.20, rounded UP to the price grid.
+        """SL trigger = entry × 1.20, rounded UP to the next whole rupee (never down).
 
-        e.g. sold at 152.35 → 182.82 → 182.90.
+        e.g. sold at 152.35 → 182.82 → 183.00; sold at 100 → 120.00 (already whole).
         """
         raw = entry_price * (1 + self.STOP_LOSS_PCT / 100)
-        return round(math.ceil(round(raw / self.PRICE_TICK, 6)) * self.PRICE_TICK, 2)
+        return float(math.ceil(round(raw, 6)))
 
     def get_square_off_order(self, position: dict) -> dict:
         """Square-off is a protected BUY limit placed by order_service (MCX takes no market
