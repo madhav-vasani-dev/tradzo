@@ -469,3 +469,15 @@ def test_scheduler_registers_both_exit_slots(monkeypatch):
     for sid in ("2324", "2350"):
         assert {f"execute_crude_exit_{sid}", f"execute_crude_exit_retry_{sid}",
                 f"execute_crude_exit_last_retry_{sid}", f"eod_cleanup_crude_{sid}"} <= ids
+
+
+def test_expiry_day_skipped_even_if_decision_failed(env, monkeypatch):
+    fake, store = env
+    monkeypatch.setattr(mcx, "_ist_today", lambda: date(2026, 10, 15))        # options expiry day
+
+    async def broken(*a, **k):
+        raise RuntimeError("market data briefly unavailable")
+    monkeypatch.setattr(mcx, "decide_basis", broken)                           # decision step fails
+    out = run(crude_execution.execute_crude_entry(entry=datetime.now(IST).strftime("%H:%M")))
+    assert out.get("noTrade") and out["placed"] == 0 and not fake.orders
+    assert not any(l.get("severity") == "error" for l in store["logs"])

@@ -98,6 +98,8 @@ def pre_entry_check_crude() -> dict:
 
     # Decide today's contracts now, so the 15:30 entry doesn't spend time on it.
     try:
+        if not deployments:
+            raise _NothingDeployed()
         try:
             decision = run_sync(mcx_market_data.decide_basis())
         except mcx_market_data.NoTradeToday:
@@ -111,6 +113,8 @@ def pre_entry_check_crude() -> dict:
         log.info("Crude pre-entry check: %s", exc)
         ex._log("pre_entry_check", f"Crude Oil Mini: {exc}", "info", date_str=today)
         return {"ready": 0, "skipped": len(deployments), "noTrade": True}
+    except _NothingDeployed:
+        pass
     except Exception as exc:  # noqa: BLE001 — the entry decides again at T-15s
         log.warning("Crude contract decision failed at pre-check (will retry at entry): %s", exc)
 
@@ -146,6 +150,10 @@ def pre_entry_check_crude() -> dict:
     ex._log("pre_entry_check", f"Crude pre-entry check: {ready} ready, {skipped} skipped.", "info",
             date_str=today, metadata=summary)
     return summary
+
+
+class _NothingDeployed(Exception):
+    """No crude deployments — skip the market-data decision."""
 
 
 def _first_kotak_handle(deployments: list[dict], accounts: dict) -> str | None:
@@ -356,6 +364,15 @@ async def execute_crude_entry(entry: str | None = None) -> dict:
     for acc_id, handle in kotak_accounts.items():
         tasks[f"kotak:{acc_id}"] = _safe(mcx_market_data.kotak_snapshot(handle, basis=basis))
     results = dict(zip(tasks, await asyncio.gather(*tasks.values())))
+
+    if any(isinstance(err, mcx_market_data.NoTradeToday) for _, err in results.values()):
+        # The 15:25 decision didn't run, but the snapshots still caught the expiry day.
+        msg = next(str(err) for _, err in results.values() if isinstance(err, mcx_market_data.NoTradeToday))
+        log.info("Crude entry: %s", msg)
+        ex._log("entry_skipped", f"Crude Oil Mini: {msg}", "info", date_str=today)
+        for item in staged:
+            firebase_service.update_user_strategy_status(item["dep"]["id"], "enabled")
+        return {"placed": 0, "failed": 0, "skipped": skipped + len(staged), "noTrade": True}
 
     up_snap, up_err = results.get("upstox", (None, None))
     if need_upstox and up_err:
