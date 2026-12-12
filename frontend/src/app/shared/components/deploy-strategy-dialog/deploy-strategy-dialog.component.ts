@@ -148,6 +148,11 @@ export class DeployStrategyDialogComponent implements OnInit, OnDestroy, OnChang
     return this.strategy?.lotUnitLabel || 'units';
   }
 
+  /** Exchange lots per 1x (Crude 12.26 trades 2 lots per 1x). */
+  get lotsPerMultiple(): number {
+    return Math.max(1, Number(this.strategy?.lotsPerMultiple) || 1);
+  }
+
   get supportedBrokerLabel(): string {
     const names: Record<string, string> = { upstox: 'Upstox', jainam: 'Jainam', kotak: 'Kotak Neo', delta: 'Delta Exchange' };
     const list = this.strategy?.supportedBrokers ?? (this.strategy?.broker ? [this.strategy.broker] : []);

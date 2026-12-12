@@ -116,6 +116,20 @@ class Settings(BaseSettings):
         "https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz"
     )
 
+    # Crude 12.26 — CRUDEOILM futures, 12/26 EMA cross on 15-minute candles (1 lot per 1x).
+    # Master switch for NEW entries; the broker stop-losses, EMA-cross exits and the EOD exit
+    # always run, so anything open is still managed.
+    crude_ema_trading_enabled: bool = True
+    # Second of each candle's last minute at which prices are read and orders sent (stage at :57).
+    crude_ema_check_second: float = 59.0
+    # EOD exit (HH:MM:SS): US summer time (MCX closes 23:30) / US winter time (MCX closes 23:55,
+    # exit on the 23:30 candle close).
+    crude_ema_exit_time_summer: str = "23:24:00"
+    crude_ema_exit_time_winter: str = "23:29:59"
+    # The 40-point stop is a stop-LIMIT; its limit sits this far past the trigger (≈75 points with
+    # crude near ₹7,500) so it fills through a fast move without leaving MCX's price band.
+    crude_ema_sl_limit_buffer_pct: float = 1.0
+
     # Live market data feed (websocket) — drives live mark-to-market P&L on open positions.
     enable_live_feed: bool = True
     # How often the in-memory LTP cache is flushed to Firestore position docs.

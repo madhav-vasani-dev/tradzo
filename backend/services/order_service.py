@@ -648,19 +648,31 @@ async def place_sl_market(
     broker: str = "upstox",
     delta_creds: dict | None = None,
     exchange: str = "NSE",
+    side: str = "BUY",
+    tick: float | None = None,
+    limit_price: float | None = None,
 ) -> dict:
-    """Place a BUY SL-M order (stop-loss for a short leg).
+    """Place a stop-loss order: BUY (stop for a short leg) by default.
 
     The order lives on the broker's server; it fires automatically when
     the market price crosses trigger_price, even if our backend is down.
 
+    `side="SELL"` (stop for a LONG position) is supported on MCX only, where every stop is a
+    stop-limit anyway. `tick` overrides the exchange's default price grid (CRUDEOILM futures
+    trade in ₹1 ticks); `limit_price` overrides the protective limit of a stop-limit.
+
     Returns {"order_id": str}
     """
+    side = str(side or "BUY").upper()
     if paper:
         oid = _paper_id()
-        log.info("[PAPER] BUY SL-M  %-40s qty=%-5s trigger=%-8.4f tag=%s → %s",
-                 instrument_key, quantity, trigger_price, tag, oid)
+        log.info("[PAPER] %-4s SL    %-40s qty=%-5s trigger=%-8.4f tag=%s → %s",
+                 side, instrument_key, quantity, trigger_price, tag, oid)
         return {"order_id": oid}
+    if side not in ("BUY", "SELL"):
+        raise ValueError(f"invalid stop-loss side {side!r}")
+    if side == "SELL" and (broker == "delta" or not _is_mcx(exchange)):
+        raise ValueError("SELL stop-loss orders are only supported on MCX")
 
     if broker == "delta":
         from services import delta_service
@@ -684,9 +696,14 @@ async def place_sl_market(
         )
         return {"order_id": str(result.get("id", ""))}
 
-    tick = tick_for(exchange)
-    trigger_price = _round_up_tick(trigger_price, tick)
-    protective_limit = sl_limit_price(trigger_price, tick)
+    tick = float(tick) if tick else tick_for(exchange)
+    if side == "BUY":
+        trigger_price = _round_up_tick(trigger_price, tick)
+        protective_limit = _round_up_tick(limit_price, tick) if limit_price else sl_limit_price(trigger_price, tick)
+    else:
+        trigger_price = _round_down_tick(trigger_price, tick)
+        buffer_pct = float(getattr(settings, "sl_limit_buffer_pct", 10.0))
+        protective_limit = _round_down_tick(limit_price or trigger_price * (1 - buffer_pct / 100.0), tick)
     mcx = _is_mcx(exchange)
 
     if broker == "kotak":
@@ -694,7 +711,7 @@ async def place_sl_market(
         from services import kotak_service
         seg, _tok, sym = kotak_service.parse_instrument_key(instrument_key)
         order_no = await kotak_service.place_order(
-            access_token, segment=seg, trading_symbol=sym, side="BUY", quantity=quantity,
+            access_token, segment=seg, trading_symbol=sym, side=side, quantity=quantity,
             order_type="SL", price=protective_limit, trigger_price=trigger_price,
             product=kotak_product(exchange), validity="DAY", tag=tag,
         )
@@ -709,7 +726,7 @@ async def place_sl_market(
                 "exchangeInstrumentID": int(instrument_key),
                 "productType": jainam_product(),
                 "orderType": order_type,
-                "orderSide": "BUY",
+                "orderSide": side,
                 "timeInForce": "DAY",
                 "disclosedQuantity": 0,
                 "orderQuantity": quantity,
@@ -742,7 +759,7 @@ async def place_sl_market(
             "instrument_token": instrument_key,
             "quantity": quantity,
             "order_type": order_type,
-            "transaction_type": "BUY",
+            "transaction_type": side,
             "product": upstox_product(),
             "validity": "DAY",
             "price": price,

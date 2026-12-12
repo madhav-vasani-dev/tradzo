@@ -10,11 +10,13 @@ from strategies.base_strategy import BaseStrategy  # noqa: F401 — re-exported
 from strategies.nifty_straddle import NiftyStraddleStrategy
 from strategies.crude_oil_mini_straddle import CrudeOilMiniStraddleStrategy
 from strategies.vwap_intraday import VwapIntradayStrategy
+from strategies.crude_ema_cross import CrudeEmaCrossStrategy
 
 REGISTRY: dict[str, type[BaseStrategy]] = {
     NiftyStraddleStrategy.STRATEGY_CODE: NiftyStraddleStrategy,
     CrudeOilMiniStraddleStrategy.STRATEGY_CODE: CrudeOilMiniStraddleStrategy,
     VwapIntradayStrategy.STRATEGY_CODE: VwapIntradayStrategy,
+    CrudeEmaCrossStrategy.STRATEGY_CODE: CrudeEmaCrossStrategy,
 }
 
 

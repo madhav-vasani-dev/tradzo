@@ -177,7 +177,7 @@
 
         <div class="amount-section">
           <div class="min-amount-info">
-            <span class="min-label">Base Margin (1 Lot = {{ strategy.lotSize }} {{ unitLabel }})</span>
+            <span class="min-label">Base Margin ({{ lotsPerMultiple > 1 ? '1x = ' + lotsPerMultiple + ' Lots' : '1 Lot' }} = {{ strategy.lotSize }} {{ unitLabel }})</span>
             <span class="min-value">{{ formatMoney(strategy.minimumAmount) }}</span>
           </div>
 
@@ -214,7 +214,7 @@
           <div class="capital-preview-card">
             <div class="preview-label">Estimated Total Margin Required:</div>
             <div class="preview-value">{{ formatMoney(deployedCapital) }}</div>
-            <div class="preview-subtext">Lots: {{ multiplier }} | Total {{ unitLabel | titlecase }}: {{ multiplier * strategy.lotSize }}</div>
+            <div class="preview-subtext">Lots: {{ multiplier * lotsPerMultiple }} | Total {{ unitLabel | titlecase }}: {{ multiplier * strategy.lotSize }}</div>
           </div>
         </div>
       </div>

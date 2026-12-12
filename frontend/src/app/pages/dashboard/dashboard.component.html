@@ -165,7 +165,7 @@
                   </div>
                   <div class="pos-detail-col">
                     <span class="label">Stop Loss</span>
-                    <span class="value sl">{{ pos.side ? 'VWAP (2 closes)' : posPrice(pos, 'slPrice') }}</span>
+                    <span class="value sl">{{ pos.side && !pos.slPrice ? 'VWAP (2 closes)' : posPrice(pos, 'slPrice') }}</span>
                   </div>
                   <div class="pos-detail-col" *ngIf="pos.exitPrice">
                     <span class="label">Exit Price</span>
@@ -173,7 +173,7 @@
                   </div>
                   <div class="pos-detail-col">
                     <span class="label">Quantity</span>
-                    <span class="value">{{ pos.quantity }} ({{ pos.side ? (pos.side === 'BUY' ? 'LONG' : 'SHORT') + ' · ' + (pos.stockMultiple || pos.lots) + 'x' : pos.lots + ' Lot' }})</span>
+                    <span class="value">{{ pos.quantity }} ({{ pos.side ? (pos.side === 'BUY' ? 'LONG' : 'SHORT') + ' · ' + (pos.stockMultiple ? pos.stockMultiple + 'x' : pos.lots + ' Lot') : pos.lots + ' Lot' }})</span>
                   </div>
                 </div>
 

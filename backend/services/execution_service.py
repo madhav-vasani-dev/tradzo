@@ -40,9 +40,11 @@ IST = pytz.timezone("Asia/Kolkata")
 NIFTY_CODE = "NIFTY_STRADDLE"
 CRUDE_CODE = "CRUDEOILM_STRADDLE"
 VWAP_CODE = "VWAP_INTRADAY"
-# Strategies with their own schedule and exit engine (crude_execution / vwap_execution): the
-# Nifty jobs (11:55 pre-check, 15:29 exit, 15:31 EOD, SL sync) must never touch them.
-SELF_MANAGED_CODES = (CRUDE_CODE, VWAP_CODE)
+CRUDE_EMA_CODE = "CRUDEOILM_EMA_CROSS"
+# Strategies with their own schedule and exit engine (crude_execution / vwap_execution /
+# crude_ema_execution): the Nifty jobs (11:55 pre-check, 15:29 exit, 15:31 EOD, SL sync) must
+# never touch them.
+SELF_MANAGED_CODES = (CRUDE_CODE, VWAP_CODE, CRUDE_EMA_CODE)
 # Position statuses that never traded (a VWAP entry reserved but not filled).
 NON_TRADE_STATUSES = ("entry_pending", "entry_failed")
 # Brokers whose positions/orders the engine can read back (reconciliation, net-position checks).
@@ -1534,6 +1536,11 @@ async def _square_off_single_deployment(user_strategy_id: str) -> dict:
         # Equity longs AND shorts — closed by the VWAP engine (side-aware), not by a blanket BUY.
         from services import vwap_execution
         return await vwap_execution.square_off_deployment(user_strategy_id)
+    if any(p.get("strategyCode") == CRUDE_EMA_CODE for p in all_positions) \
+            or _deployment_code(user_strategy_id) == CRUDE_EMA_CODE:
+        # Futures longs AND shorts with a broker stop to cancel first — the Crude 12.26 engine.
+        from services import crude_ema_execution
+        return await crude_ema_execution.square_off_deployment(user_strategy_id)
     # "closing" is included so an exit abandoned by a crashed request can be retried.
     open_positions = [
         p for p in all_positions
@@ -1731,9 +1738,10 @@ async def sync_order_statuses() -> dict:
         return {"status": "skipping_crude_entry_exit_minute"}
 
     today = _today()
-    # VWAP positions have no broker stop order: their stops are run by vwap_execution.
+    # VWAP positions have no broker stop order: their stops are run by vwap_execution. Crude 12.26
+    # (long AND short futures) syncs its own stops in crude_ema_execution.sync.
     open_positions = [p for p in position_service.get_open_positions_for_date(today)
-                      if p.get("strategyCode") != VWAP_CODE]
+                      if p.get("strategyCode") not in (VWAP_CODE, CRUDE_EMA_CODE)]
     if now.hour >= 18 and not any(p.get("strategyCode") == CRUDE_CODE for p in open_positions):
         return {"status": "outside_market_hours", "hour": now.hour}
 

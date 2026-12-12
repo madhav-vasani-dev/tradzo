@@ -26,6 +26,17 @@ VWAP Intraday — 5 NSE stocks, MIS (Mon–Fri):
   15:00:05, 15:01     vwap_time_exit     — backup square-off for anything still open
   15:05               vwap_eod
 
+Crude 12.26 — CRUDEOILM futures, 12/26 EMA cross on 15-minute candles (Mon–Fri):
+  15:25:30            crude_ema_pre_check  — contract, EMA history, broker checks, status="ready"
+  15:29:57–23:29:57   crude_ema_checkpoint — every 15-minute candle close: stage at :57, act at :59
+                                             (cross → entry / EMA_CROSS exit + reverse; entries on
+                                             closes 15:30–22:30; 23:29:59 = EOD exit in US winter)
+  every minute :20    crude_ema_sync       — live stop-loss fills, missing stops, paper stops,
+                                             retries of failed exits
+  23:24:00            crude_ema_time_exit  — EOD exit in US summer time (MCX closes 23:30)
+  exit +30s, +3m      crude_ema_time_exit (retry) — backups, both seasons
+  exit +5m            crude_ema_eod
+
 Kotak Neo (Mon–Fri):
   08:45     kotak_daily_login     — fresh TOTP + MPIN session for every connected account
 
@@ -45,7 +56,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 
 from config import IST, settings
-from services import crude_execution, execution_service, kotak_service, vwap_execution
+from services import crude_ema_execution, crude_execution, execution_service, kotak_service, vwap_execution
 
 log = logging.getLogger("tradzo.scheduler")
 
@@ -262,6 +273,64 @@ def start_scheduler() -> AsyncIOScheduler | None:
         id="vwap_eod",
         replace_existing=True,
     )
+
+    # ── Crude 12.26 (MCX CRUDEOILM futures, 12/26 EMA cross) ──────────────
+    _scheduler.add_job(
+        _run_async(crude_ema_execution.pre_check),
+        CronTrigger(day_of_week=_WEEKDAYS, hour=15, minute=25, second=30, timezone=IST),
+        id="crude_ema_pre_check",
+        replace_existing=True,
+        misfire_grace_time=120,
+    )
+    # Every 15-minute candle close from 15:30 to 23:30: stage at :57, act at :59. A run that starts
+    # more than 2 s late is dropped rather than acting on a stale candle.
+    _scheduler.add_job(
+        _run_async(crude_ema_execution.run_checkpoint),
+        CronTrigger(day_of_week=_WEEKDAYS, hour="15-23", minute="14,29,44,59", second=57, timezone=IST),
+        id="crude_ema_checkpoint",
+        replace_existing=True,
+        misfire_grace_time=2,
+        max_instances=1,
+        coalesce=True,
+    )
+    _scheduler.add_job(
+        _run_async(crude_ema_execution.sync),
+        CronTrigger(day_of_week=_WEEKDAYS, hour="15-23", minute="*", second=20, timezone=IST),
+        id="crude_ema_sync",
+        replace_existing=True,
+        misfire_grace_time=20,
+        max_instances=1,
+        coalesce=True,
+    )
+    for slot in crude_ema_execution.exit_slots():
+        h, m, sec = (int(x) for x in slot.split(":"))
+        base = datetime(2000, 1, 1, h, m, sec)
+        sid = slot.replace(":", "")
+        # A slot on a candle close (23:29:59, US winter) is the checkpoint's own EOD exit.
+        if not (sec == int(crude_ema_execution.check_second()) and m % 15 == 14):
+            _scheduler.add_job(
+                _run_async(lambda s=slot: crude_ema_execution.time_exit(slot=s)),
+                CronTrigger(day_of_week=_WEEKDAYS, hour=h, minute=m, second=sec, timezone=IST),
+                id=f"crude_ema_time_exit_{sid}",
+                replace_existing=True,
+                misfire_grace_time=45,
+            )
+        for n, delta in enumerate((timedelta(seconds=30), timedelta(minutes=3)), start=1):
+            at = base + delta
+            _scheduler.add_job(
+                _run_async(lambda s=slot: crude_ema_execution.time_exit(slot=s, retry=True)),
+                CronTrigger(day_of_week=_WEEKDAYS, hour=at.hour, minute=at.minute, second=at.second, timezone=IST),
+                id=f"crude_ema_time_exit_retry{n}_{sid}",
+                replace_existing=True,
+                misfire_grace_time=30,
+            )
+        eod = base + timedelta(minutes=5)
+        _scheduler.add_job(
+            _run_sync(lambda s=slot: crude_ema_execution.eod_summary(slot=s)),
+            CronTrigger(day_of_week=_WEEKDAYS, hour=eod.hour, minute=eod.minute, second=eod.second, timezone=IST),
+            id=f"crude_ema_eod_{sid}",
+            replace_existing=True,
+        )
 
     _scheduler.start()
     log.info("Scheduler started (IST) with %d jobs.", len(_scheduler.get_jobs()))

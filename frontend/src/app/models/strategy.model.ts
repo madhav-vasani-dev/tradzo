@@ -91,6 +91,11 @@ export interface Strategy {
   leverage?: number;
   /** Human-readable stop-loss rule when it isn't a flat % (shown instead of stopLossPercent). */
   stopLossLabel?: string;
+  /**
+   * Exchange lots traded per 1x of the multiplier (Crude 12.26: 1x = 2 lots). `lotSize` is then
+   * the units per 1x (20 barrels). Default 1.
+   */
+  lotsPerMultiple?: number;
 }
 
 export interface StrategyStock {

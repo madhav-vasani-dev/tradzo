@@ -297,3 +297,33 @@ async def trigger_vwap_exit(admin: dict = Depends(get_current_admin)):
     from services import vwap_execution
     summary = await vwap_execution.time_exit()
     return {"status": "executed_vwap_exit", **summary}
+
+
+# ── Crude 12.26 (MCX CRUDEOILM futures, 12/26 EMA cross) ──────────────────────
+
+@router.post("/crude-ema/pre-check")
+async def crude_ema_pre_check(admin: dict = Depends(get_current_admin)):
+    """Run the 15:25 Crude 12.26 check now: contract, EMA history, broker readiness."""
+    _require_firestore()
+    from services import crude_ema_execution
+    return await crude_ema_execution.pre_check()
+
+
+@router.get("/crude-ema/snapshot")
+async def crude_ema_snapshot(admin: dict = Depends(get_current_admin)):
+    """The CRUDEOILM futures contract, its last 15-minute candles and 12/26 EMAs as the engine sees them."""
+    _require_firestore()
+    from services import crude_ema_execution
+    try:
+        return await crude_ema_execution.debug_snapshot()
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@router.post("/trigger-crude-ema-exit")
+async def trigger_crude_ema_exit(admin: dict = Depends(get_current_admin)):
+    """Close every open Crude 12.26 position now (same as the EOD exit)."""
+    _require_firestore()
+    from services import crude_ema_execution
+    summary = await crude_ema_execution.time_exit()
+    return {"status": "executed_crude_ema_exit", **summary}

@@ -165,6 +165,55 @@ async def get_option_instrument(
     return out
 
 
+async def get_future_instrument(
+    token: str,
+    symbol: str,
+    expiry_date_str: str,
+    exchange_segment: str = "MCXFO",
+    series: str = "FUTCOM",
+) -> dict:
+    """Resolve a futures contract (e.g. CRUDEOILM, MCXFO / FUTCOM) to its exchangeInstrumentID.
+
+    Returns the instrument dict; `exchangeInstrumentID` is guaranteed, `lotSize` when XTS reports it.
+    """
+    from datetime import datetime
+    dt = datetime.strptime(expiry_date_str, "%Y-%m-%d")
+    headers = {"Content-Type": "application/json", "authorization": token}
+    params = {
+        "exchangeSegment": XTS_SEGMENT_IDS.get(exchange_segment, 51),
+        "series": series,
+        "symbol": symbol,
+        "expiryDate": dt.strftime("%d%b%Y"),  # e.g. 19Dec2026
+    }
+    async with httpx.AsyncClient(timeout=20) as client:
+        resp = await client.get(
+            f"{_base()}/apimarketdata/instruments/instrument/futureSymbol",
+            params=params,
+            headers=headers,
+        )
+    body = resp.json() if resp.content else {}
+    if resp.status_code != 200 or body.get("type") != "success":
+        desc = body.get("description") or resp.text
+        logger.error("Jainam futureSymbol resolution failed: %s %s", resp.status_code, desc)
+        raise RuntimeError(f"futuresymbol_resolution_failed: {desc}")
+    result = body.get("result", {})
+    if isinstance(result, list):
+        result = result[0] if result else {}
+    lowered = {str(k).lower(): v for k, v in (result or {}).items()}
+    instrument_id = lowered.get("exchangeinstrumentid")
+    if not instrument_id:
+        raise RuntimeError("futuresymbol_resolution_failed: no exchangeInstrumentID in result")
+    out = dict(result)
+    out["exchangeInstrumentID"] = instrument_id
+    lot = lowered.get("lotsize")
+    if lot not in (None, ""):
+        try:
+            out["lotSize"] = int(float(lot))
+        except (TypeError, ValueError):
+            pass
+    return out
+
+
 async def get_order_history(token: str, app_order_id: str) -> list[dict]:
     """Get history of an order by appOrderID."""
     headers = {"Content-Type": "application/json", "authorization": token}

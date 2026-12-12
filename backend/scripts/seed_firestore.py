@@ -311,6 +311,55 @@ VWAP_INTRADAY_DOC = {
 }
 
 
+CRUDE_EMA_DOC = {
+    "id": "crude-ema-12-26",
+    "name": "Crude 12.26",
+    "strategyCode": "CRUDEOILM_EMA_CROSS",
+    "description": (
+        "Trend-following on MCX Crude Oil Mini (CRUDEOILM) current-month futures with 15-minute "
+        "candles. BUYS when the 12 EMA crosses above the 26 EMA on a candle close and SELLS when it "
+        "crosses below; new entries only on candle closes from 15:30 to 22:30 IST. Every trade has a "
+        "fixed 40-point stop-loss, placed at the broker as soon as the entry fills. An opposite "
+        "crossover closes the trade and, until 22:30, opens the opposite side. Anything still open is "
+        "closed on the 23:30 candle close (23:24 IST in US summer time, when MCX closes at 23:30). "
+        "On the futures expiry day the expiring contract is traded; from the next day, the next month's. "
+        "Minimum 1 lot (10 barrels); the strategy's rules are written for 2 lots (2x)."
+    ),
+    "category": "Futures",
+    "instrumentType": "MCX Crude Oil Mini Futures (current month)",
+    "riskLevel": "High",
+    "isVisible": True,
+    # ≈ NRML margin for 1 lot: ~₹25,350 for CRUDEOILM Dec-26 (30% + 1.25% ELM, Dec 2026).
+    "minimumAmount": 25500.0,
+    "lotSize": 10,                 # 1 lot = 10 barrels; 1x = 1 lot (minimum)
+    "lotsPerMultiple": 1,
+    "lotUnitLabel": "barrels",
+    "stopLossPercent": 0,
+    "stopLossLabel": "40 points (stop-limit at broker)",
+    "entryTime": "15:30",
+    "exitTime": "23:30 / 23:24",
+    "exchange": "MCX",
+    "supportedBrokers": ["kotak", "upstox", "jainam"],
+    "currency": "INR",
+    "underlyingSymbol": "CRUDEOILM",
+    "noBacktest": True,
+    "equityNote": (
+        "Backtest 20 Nov – 11 Dec 2026 on 2 lots: 12 trades (6 wins, 6 losses), +512 points, gross "
+        "+₹10,240; net +₹9,160 after slippage (₹40) and charges (₹50) per trade."
+    ),
+    "tags": ["Commodity", "MCX", "Crude Oil", "Futures", "EMA Crossover", "Trend Following", "Long/Short"],
+    "performance": {
+        "cagr": 0, "sharpeRatio": 0, "maxDrawdown": 0, "winRate": 50, "totalTrades": 12,
+        "avgTradeReturn": 0, "avgTradeDurationMinutes": 0, "profitFactor": 0, "calmarRatio": 0,
+        "expectancy": 0, "backtestStartDate": "2026-11-20", "backtestEndDate": "2026-12-11",
+        "monthlyReturns": [], "yearlyReturns": [], "equityCurve": [],
+    },
+    "createdAt": datetime.now(IST),
+    "updatedAt": datetime.now(IST),
+    "createdByUid": "system",
+}
+
+
 def seed():
     print("Initialising Firebase…")
     init_firebase()
@@ -329,6 +378,10 @@ def seed():
     # ── strategies/vwap-intraday-stocks ────────────────────────────────────
     db.collection("strategies").document("vwap-intraday-stocks").set(VWAP_INTRADAY_DOC)
     print("[OK] Created/updated strategies/vwap-intraday-stocks (NSE equity, MIS)")
+
+    # ── strategies/crude-ema-12-26 ─────────────────────────────────────────
+    db.collection("strategies").document("crude-ema-12-26").set(CRUDE_EMA_DOC)
+    print("[OK] Created/updated strategies/crude-ema-12-26 (MCX CRUDEOILM futures)")
 
     # ── settings/tradingMode ──────────────────────────────────────────────
     settings_ref = db.collection("settings").document("tradingMode")
