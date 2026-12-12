@@ -264,25 +264,25 @@ VWAP_INTRADAY_DOC = {
     "name": "VWAP Intraday Stocks",
     "strategyCode": "VWAP_INTRADAY",
     "description": (
-        "Intraday VWAP trend strategy on 4 NSE stocks (DATAPATTNS, GODFRYPHLP, GMDCLTD, BSE) using "
-        "15-minute candles and MIS (5x). Goes LONG when 2 consecutive 15-minute candles close above "
-        "VWAP, SHORT when 2 close below — checked at the 58th second of each candle from 09:44:58 to "
-        "14:44:58, max 1 trade per stock per day. Exits on whichever comes first: 2 completed "
-        "15-minute closes back across VWAP, a step trailing stop (breakeven at +0.5%, +0.75% locked "
-        "at +1.5%, then 1% below the peak from +2.5%) checked on every 1-minute close, or the "
-        "15:00 square-off. Quantity is fixed for the month from the first trading day's 09:15 open."
+        "Intraday VWAP trend strategy on 5 NSE stocks (DATAPATTNS, GODFRYPHLP, GMDCLTD, BSE, IRCON) "
+        "using 15-minute candles and MIS (5x). Goes LONG when 2 consecutive 15-minute candles close "
+        "above VWAP, SHORT when 2 close below — checked at the 59th second of each candle from "
+        "09:44:59 to 14:44:59, max 1 trade per stock per day. Stop-loss: exit when 2 completed "
+        "15-minute candles after entry close back across VWAP (at the 59th second); anything still "
+        "open is squared off at 14:59:59. Quantity is fixed for the month from the first trading day's "
+        "09:15 open."
     ),
     "category": "Equity",
     "instrumentType": "NSE Equity Intraday (MIS 5x)",
     "riskLevel": "Medium",
     "isVisible": True,
-    "minimumAmount": 20000.0,          # ₹5,000 × 4 stocks at 1x
+    "minimumAmount": 25000.0,          # ₹5,000 × 5 stocks at 1x
     "lotSize": 1,
     "lotUnitLabel": "shares",
     "stopLossPercent": 0,
-    "stopLossLabel": "VWAP (2 closes) + step trail",
+    "stopLossLabel": "VWAP (2 closes)",
     "entryTime": "09:45",
-    "exitTime": "15:00",
+    "exitTime": "14:59:59",
     "exchange": "NSE",
     "supportedBrokers": ["upstox", "kotak", "jainam"],
     "currency": "INR",
@@ -294,6 +294,7 @@ VWAP_INTRADAY_DOC = {
         {"symbol": "GODFRYPHLP", "name": "Godfrey Phillips India Ltd."},
         {"symbol": "GMDCLTD", "name": "Gujarat Mineral Development Corporation Ltd."},
         {"symbol": "BSE", "name": "BSE Ltd."},
+        {"symbol": "IRCON", "name": "IRCON International Ltd."},
     ],
     "noBacktest": True,
     "equityNote": "No backtest report yet for this strategy.",

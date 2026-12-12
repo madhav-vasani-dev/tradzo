@@ -1,8 +1,8 @@
-"""VWAP Intraday — 4 NSE stocks, 15-minute candles, MIS (5x).
+"""VWAP Intraday — 5 NSE stocks, 15-minute candles, MIS (5x).
 
 Universe & capital
 ------------------
-DATAPATTNS, GODFRYPHLP, GMDCLTD, BSE. Each stock gets ₹5,000 cash × 5x MIS = ₹25,000 of buying
+DATAPATTNS, GODFRYPHLP, GMDCLTD, BSE, IRCON. Each stock gets ₹5,000 cash × 5x MIS = ₹25,000 of buying
 power per 1x. The user picks a multiple PER STOCK when deploying (0 = don't trade that stock),
 so a 2x stock gets ₹50,000 of buying power.
 
@@ -16,24 +16,19 @@ Candles & VWAP
 15-minute candles from 09:15 (09:15–09:30, …, 14:45–15:00). VWAP resets daily:
     typical = (H + L + C) / 3,   VWAP = Σ(typical × volume) / Σ(volume)   (cumulative from 09:15)
 
-Entry (checks at 09:44:58 … 14:44:58, at the 58th second of each 15-minute candle)
+Entry (checks at 09:44:59 … 14:44:59, at the 59th second of each 15-minute candle)
 ------------------------------------------------------------------------------------
 BUY   when 2 consecutive 15m candles close strictly ABOVE their VWAP.
 SHORT when 2 consecutive 15m candles close strictly BELOW their VWAP.
-The 2nd candle's "close" is its price at the 58th second; the MIS market order goes out then.
+The 2nd candle's "close" is its price at the 59th second; the MIS market order goes out then.
 Max 1 trade per stock per day. No new entries at/after 14:45.
 
 Exits — whichever triggers first
 --------------------------------
 VWAP SL   : 2 consecutive COMPLETED 15m candles after the entry candle close strictly on the
-            wrong side of VWAP (below for a BUY, above for a SHORT) → exit at the 2nd one's close.
-Trail SL  : PeakPrice = best price since entry (max High for BUY / min Low for SHORT).
-              Fav% ≥ 0.5% → SL = entry (breakeven)
-              Fav% ≥ 1.5% → SL = entry × 1.0075  (SHORT: × 0.9925)
-              Fav% ≥ 2.5% → SL = peak × 0.99     (SHORT: × 1.01), ratcheting with the peak
-            The SL only ever moves in the favourable direction. Checked on every 1-minute close
-            (58th second): exit if close ≤ SL (BUY) / close ≥ SL (SHORT).
-Time exit : 15:00 IST — square off whatever is still open.
+            wrong side of VWAP (below for a BUY, above for a SHORT) → exit at the 2nd one's close,
+            at its 59th second. This is the only stop-loss (no trailing stop).
+Time exit : 14:59:59 IST — square off whatever is still open (same second as the last 15m close).
 
 This module is pure (no I/O) so every rule can be unit-tested; the scheduling, market data and
 order placement live in services/vwap_market_data.py and services/vwap_execution.py.
@@ -57,6 +52,7 @@ STOCKS: tuple[tuple[str, str], ...] = (
     ("GODFRYPHLP", "INE260B01028"),
     ("GMDCLTD", "INE131A01031"),
     ("BSE", "INE118H01025"),
+    ("IRCON", "INE962Y01021"),
 )
 SYMBOLS: tuple[str, ...] = tuple(s for s, _ in STOCKS)
 ISIN_BY_SYMBOL: dict[str, str] = dict(STOCKS)
@@ -68,21 +64,14 @@ MAX_STOCK_MULTIPLIER = 50
 
 CANDLE_MINUTES = 15
 SESSION_START = time(9, 15)
-FIRST_ENTRY_CANDLE = time(9, 30)     # the 2nd candle of the first possible pair (checked 09:44:58)
-LAST_ENTRY_CANDLE = time(14, 30)     # checked 14:44:58; nothing new at/after 14:45
+FIRST_ENTRY_CANDLE = time(9, 30)     # the 2nd candle of the first possible pair (checked 09:44:59)
+LAST_ENTRY_CANDLE = time(14, 30)     # checked 14:44:59; nothing new at/after 14:45
 LAST_CANDLE = time(14, 45)           # the 14:45–15:00 candle is the last one evaluated
-TIME_EXIT = time(15, 0)
+TIME_EXIT = time(14, 59, 59)         # square-off; done by the 14:59 checkpoint at its check second
 
 BUY = "BUY"
 SELL = "SELL"                        # a SHORT position
 
-# Trailing-stop steps: (favourable move %, kind, factor)
-TRAIL_STEP1_PCT = 0.5
-TRAIL_STEP2_PCT = 1.5
-TRAIL_STEP3_PCT = 2.5
-TRAIL_STEP2_LOCK = 0.0075            # entry × 1.0075 (BUY) / × 0.9925 (SHORT)
-TRAIL_STEP3_GAP = 0.01               # peak × 0.99 (BUY) / × 1.01 (SHORT)
-_EPS = 1e-9
 
 
 # ── Sizing ────────────────────────────────────────────────────────────────────
@@ -203,51 +192,6 @@ def vwap_stop_hit(side: str, prev: Candle, cur: Candle, entry_candle_start: date
     return prev.close > prev.vwap and cur.close > cur.vwap
 
 
-# ── Trailing stop ─────────────────────────────────────────────────────────────
-
-def favourable_pct(side: str, entry: float, peak: float) -> float:
-    if entry <= 0:
-        return 0.0
-    move = (peak - entry) if side == BUY else (entry - peak)
-    return move / entry * 100.0
-
-
-def update_peak(side: str, peak: float | None, high: float, low: float) -> float:
-    """Best price since entry: max High for BUY, min Low for SHORT."""
-    if side == BUY:
-        return high if peak is None else max(peak, high)
-    return low if peak is None else min(peak, low)
-
-
-def trail_level(side: str, entry: float, peak: float) -> tuple[float | None, int]:
-    """(stop level, step 0-3) implied by the peak alone, before ratcheting."""
-    fav = favourable_pct(side, entry, peak) + _EPS
-    if fav >= TRAIL_STEP3_PCT:
-        lvl = peak * (1 - TRAIL_STEP3_GAP) if side == BUY else peak * (1 + TRAIL_STEP3_GAP)
-        return round(lvl, 4), 3
-    if fav >= TRAIL_STEP2_PCT:
-        lvl = entry * (1 + TRAIL_STEP2_LOCK) if side == BUY else entry * (1 - TRAIL_STEP2_LOCK)
-        return round(lvl, 4), 2
-    if fav >= TRAIL_STEP1_PCT:
-        return round(entry, 4), 1
-    return None, 0
-
-
-def ratchet(side: str, current: float | None, candidate: float | None) -> float | None:
-    """Keep the stop that is more favourable to the position (never loosen it)."""
-    if candidate is None:
-        return current
-    if current is None:
-        return candidate
-    return max(current, candidate) if side == BUY else min(current, candidate)
-
-
-def trail_stop_hit(side: str, close: float, stop: float | None) -> bool:
-    if stop is None or close <= 0:
-        return False
-    return close <= stop + _EPS if side == BUY else close >= stop - _EPS
-
-
 def pnl(side: str, entry: float, exit_price: float, qty: float) -> float:
     sign = 1.0 if side == BUY else -1.0
     return (float(exit_price) - float(entry)) * float(qty) * sign
@@ -288,7 +232,7 @@ class VwapIntradayStrategy(BaseStrategy):
         raise NotImplementedError("VWAP_INTRADAY is run by services/vwap_execution.py")
 
     def calculate_sl_price(self, entry_price: float) -> float:
-        raise NotImplementedError("VWAP_INTRADAY uses a VWAP + trailing stop, not a fixed % stop")
+        raise NotImplementedError("VWAP_INTRADAY uses a VWAP stop (2 closes), not a fixed % stop")
 
     def get_square_off_order(self, position: dict) -> dict:
         side = "SELL" if position.get("side") == BUY else "BUY"

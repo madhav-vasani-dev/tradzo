@@ -164,8 +164,8 @@
                     <span class="value">{{ posPrice(pos, 'ltp') }}</span>
                   </div>
                   <div class="pos-detail-col">
-                    <span class="label">{{ pos.side ? 'Trail SL' : 'Stop Loss' }}</span>
-                    <span class="value sl">{{ pos.side && pos.slPrice == null ? 'VWAP' : posPrice(pos, 'slPrice') }}</span>
+                    <span class="label">Stop Loss</span>
+                    <span class="value sl">{{ pos.side ? 'VWAP (2 closes)' : posPrice(pos, 'slPrice') }}</span>
                   </div>
                   <div class="pos-detail-col" *ngIf="pos.exitPrice">
                     <span class="label">Exit Price</span>

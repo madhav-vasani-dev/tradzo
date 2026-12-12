@@ -150,10 +150,6 @@ export interface Position {
   side?: 'BUY' | 'SELL';
   /** Equity positions: the per-stock multiple the quantity was sized with. */
   stockMultiple?: number;
-  /** VWAP Intraday trailing stop (also mirrored into slPrice once armed). */
-  trailSl?: number | null;
-  trailStep?: number;
-  peakPrice?: number | null;
   quantity: number;
   lots: number;
   entryPrice: number;

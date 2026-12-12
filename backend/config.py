@@ -107,11 +107,11 @@ class Settings(BaseSettings):
         "https://assets.upstox.com/market-quote/instruments/exchange/MCX.json.gz"
     )
 
-    # VWAP Intraday (4 NSE stocks, MIS). Master switch for NEW entries — exits and the 15:00
+    # VWAP Intraday (5 NSE stocks, MIS). Master switch for NEW entries — exits and the 14:59:59
     # square-off always run, so anything open is still managed.
     vwap_trading_enabled: bool = True
     # Second of the minute at which prices are read and orders sent (the job stages at :57).
-    vwap_check_second: float = 58.0
+    vwap_check_second: float = 59.0
     upstox_nse_instruments_url: str = (
         "https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz"
     )

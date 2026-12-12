@@ -41,10 +41,11 @@ def test_monthly_quantity_examples_from_spec():
 
 
 def test_stock_multipliers():
-    dep = {"stockMultipliers": {"DATAPATTNS": 2, "GODFRYPHLP": 0, "GMDCLTD": "3", "BSE": 1}}
-    assert vw.stock_multipliers(dep) == {"DATAPATTNS": 2, "GODFRYPHLP": 0, "GMDCLTD": 3, "BSE": 1}
+    dep = {"stockMultipliers": {"DATAPATTNS": 2, "GODFRYPHLP": 0, "GMDCLTD": "3", "BSE": 1, "IRCON": 4}}
+    assert vw.stock_multipliers(dep) == {"DATAPATTNS": 2, "GODFRYPHLP": 0, "GMDCLTD": 3, "BSE": 1, "IRCON": 4}
+    # a deployment made before IRCON was added has no IRCON key → IRCON is not traded for it
     assert vw.stock_multipliers({"stockMultipliers": {"BSE": 1}}) == \
-        {"DATAPATTNS": 0, "GODFRYPHLP": 0, "GMDCLTD": 0, "BSE": 1}          # missing → not traded
+        {"DATAPATTNS": 0, "GODFRYPHLP": 0, "GMDCLTD": 0, "BSE": 1, "IRCON": 0}
     assert vw.stock_multipliers({"multiplier": 2}) == {s: 2 for s in vw.SYMBOLS}
     assert vw.stock_multipliers({"stockMultipliers": {"BSE": -4, "GMDCLTD": 999}})["BSE"] == 0
     assert vw.deployed_capital({"A": 2, "B": 0, "C": 1}) == 15000.0
@@ -89,7 +90,7 @@ def test_entry_window():
 
 
 def test_vwap_stop_spec_example():
-    entry_candle = at(9, 30)                       # BUY 50 @ 508 at 09:44:58
+    entry_candle = at(9, 30)                       # BUY 50 @ 508 at 09:44:59
     c1100 = vw.Candle(at(11, 0), 0, 0, 0, 500, 1, vwap=501.5)
     c1115 = vw.Candle(at(11, 15), 0, 0, 0, 501, 1, vwap=501.2)
     assert vw.vwap_stop_hit(vw.BUY, c1100, c1115, entry_candle)
@@ -101,34 +102,6 @@ def test_vwap_stop_spec_example():
     # short: two closes above VWAP
     assert vw.vwap_stop_hit(vw.SELL, vw.Candle(at(10, 0), 0, 0, 0, 503, 1, vwap=502),
                             vw.Candle(at(10, 15), 0, 0, 0, 504, 1, vwap=502.5), entry_candle)
-
-
-# ── Trailing stop (spec example) ──────────────────────────────────────────────
-
-def test_trail_spec_example_buy():
-    entry = 500.0
-    assert vw.trail_level(vw.BUY, entry, 502.0) == (None, 0)
-    assert vw.trail_level(vw.BUY, entry, 502.5) == (500.0, 1)          # +0.5% → breakeven
-    assert vw.trail_level(vw.BUY, entry, 507.5) == (503.75, 2)         # +1.5% → entry × 1.0075
-    assert vw.trail_level(vw.BUY, entry, 520.0) == (514.8, 3)          # +4% → peak × 0.99
-    sl = None
-    for peak in (502.5, 507.5, 520.0):
-        sl = vw.ratchet(vw.BUY, sl, vw.trail_level(vw.BUY, entry, peak)[0])
-    assert sl == 514.8
-    assert vw.trail_stop_hit(vw.BUY, 514.80, sl)
-    assert not vw.trail_stop_hit(vw.BUY, 514.85, sl)
-    assert vw.pnl(vw.BUY, 500, 514.80, 50) == pytest.approx(740.0)
-
-
-def test_trail_short_and_ratchet_never_loosens():
-    entry = 500.0
-    assert vw.trail_level(vw.SELL, entry, 497.5) == (500.0, 1)
-    assert vw.trail_level(vw.SELL, entry, 492.5) == (496.25, 2)        # × 0.9925
-    assert vw.trail_level(vw.SELL, entry, 480.0) == (484.8, 3)         # trough × 1.01
-    assert vw.ratchet(vw.SELL, 484.8, 496.25) == 484.8                 # never loosens
-    assert vw.ratchet(vw.BUY, 514.8, 503.75) == 514.8
-    assert vw.trail_stop_hit(vw.SELL, 484.8, 484.8)
-    assert vw.pnl(vw.SELL, 500, 484.8, 10) == pytest.approx(152.0)
 
 
 def test_equity_tick():
@@ -356,51 +329,6 @@ def no_sleep(monkeypatch):
     monkeypatch.setattr(ex, "_sleep_until", _sleep_until)
 
 
-def test_paper_buy_trail_and_one_trade_per_day(monkeypatch, no_sleep):
-    store = Store()
-    dep = {"id": "dep1", "userId": "u1", "strategyId": vw.STRATEGY_ID, "strategyCode": vw.STRATEGY_CODE,
-           "status": "enabled", "brokerName": "upstox", "brokerAccountId": "acc1",
-           "stockMultipliers": {"GMDCLTD": 1, "BSE": 0, "DATAPATTNS": 0, "GODFRYPHLP": 0}}
-    store.install(monkeypatch, [dep], {"u1": {"paperTrading": True, "username": "Asha"}})
-    mkt = Market()
-    # 09:15 candle closes 491 above its VWAP (~489.3); 09:30 closes 500 above VWAP → BUY @ 500
-    mkt.add("GMDCLTD", (9, 15), [(486, 487, 485, 486, 3000)] + [(489, 489.5, 488.5, 489, 1000)] * 13
-            + [(490, 492, 489.5, 491, 2000)])
-    mkt.add("GMDCLTD", (9, 30), _flat(495, 14) + [(498, 500.5, 497.5, 500, 3000)])
-    monkeypatch.setattr(vx.md, "snapshots", mkt.snapshots)
-
-    res = _checkpoint(9, 44)
-    opened = [p for p in store.pos.values() if p["status"] == "open"]
-    assert len(opened) == 1, res
-    p = opened[0]
-    assert p["side"] == "BUY" and p["quantity"] == 50 and p["entryPrice"] == 500 and p["isPaper"]
-    assert p["product"] == "MIS" and p["exchange"] == "NSE_EQ" and store.status["dep1"] == "trade_active"
-    assert p["entryCandleStart"] == at(9, 30)
-    pid = p["id"]
-
-    # Spec example, minute by minute: 502.50 → SL 500 ; 507.50 → SL 503.75 ; 520 → SL 514.80
-    for minute, bar, sl, step in ((45, (501, 502.5, 500.5, 502), 500.0, 1),
-                                  (46, (502, 507.5, 501.5, 506), 503.75, 2),
-                                  (47, (506, 520, 505, 518), 514.8, 3)):
-        mkt.add("GMDCLTD", (9, minute), [(*bar, 2000)])
-        _checkpoint(9, minute)
-        p = store.pos[pid]
-        assert p["status"] == "open" and p["trailSl"] == sl and p["trailStep"] == step, (minute, p)
-    assert p["peakPrice"] == 520
-
-    # 09:48 closes at 514.80 → exit at the trail, (514.80 − 500) × 50 = +₹740
-    mkt.add("GMDCLTD", (9, 48), [(517, 517.5, 514.5, 514.8, 2000)])
-    _checkpoint(9, 48)
-    p = store.pos[pid]
-    assert p["status"] == "squared_off" and p["exitReason"] == "trail_sl"
-    assert p["exitPrice"] == 514.8 and p["pnl"] == pytest.approx(740.0)
-
-    # later the BUY signal is still on at 09:59 — no second trade in GMDCLTD today
-    mkt.add("GMDCLTD", (9, 49), _flat(530, 11))
-    _checkpoint(9, 59)
-    assert len(store.pos) == 1
-
-
 def test_paper_short_vwap_stop_waits_for_two_post_entry_candles(monkeypatch, no_sleep):
     store = Store()
     dep = {"id": "dep2", "userId": "u2", "strategyId": vw.STRATEGY_ID, "strategyCode": vw.STRATEGY_CODE,
@@ -425,7 +353,7 @@ def test_paper_short_vwap_stop_waits_for_two_post_entry_candles(monkeypatch, no_
     assert p["pnl"] == pytest.approx((2495 - 2531) * 20)
 
 
-def test_no_entries_after_1444_and_time_exit(monkeypatch, no_sleep):
+def test_no_entries_after_1444_and_square_off_at_145959(monkeypatch, no_sleep):
     store = Store()
     dep = {"id": "dep3", "userId": "u3", "strategyCode": vw.STRATEGY_CODE, "status": "enabled",
            "brokerName": "upstox", "stockMultipliers": {"GMDCLTD": 1}}
@@ -434,23 +362,64 @@ def test_no_entries_after_1444_and_time_exit(monkeypatch, no_sleep):
     mkt.add("GMDCLTD", (9, 15), _flat(500, 330))                              # flat all day …
     mkt.add("GMDCLTD", (14, 45), _flat(520, 15))                               # … breakout too late
     monkeypatch.setattr(vx.md, "snapshots", mkt.snapshots)
-    assert _checkpoint(14, 59)["status"] == "idle"
+    assert _checkpoint(14, 59)["status"] == "idle"                            # no new entry at 14:59
     assert not store.pos
 
-    # an open position is squared off at 15:00 at the LTP
+    # an open LONG (still above VWAP) is squared off by the 14:59 run, at 14:59:59, at that close
     store.pos["x"] = {"id": "x", "date": "2026-12-09", "status": "open", "strategyCode": vw.STRATEGY_CODE,
                       "symbol": "GMDCLTD", "side": "BUY", "quantity": 50, "entryPrice": 505.0, "isPaper": True,
                       "userStrategyId": "dep3", "userId": "u3", "broker": "upstox",
-                      "instrumentKey": md.upstox_key("GMDCLTD")}
+                      "entryMinute": at(10, 14), "instrumentKey": md.upstox_key("GMDCLTD")}
+    seen = {}
+
+    async def sleep_until(target, label):
+        seen["target"] = target
+    monkeypatch.setattr(ex, "_sleep_until", sleep_until)
+    _checkpoint(14, 59)
+    assert seen["target"] == at(14, 59, 59)
+    x = store.pos["x"]
+    assert x["status"] == "squared_off" and x["exitReason"] == "time_exit" and x["exitPrice"] == 520
+    assert x["pnl"] == pytest.approx((520 - 505) * 50)
+    assert store.status["dep3"] == "trade_closed"
+    assert _checkpoint(15, 0)["status"] == "outside_window"                   # nothing after 14:59
+    assert run(vx.time_exit()) == {"closed": 0, "failed": 0, "skipped": 0}   # 15:00:05 backup: idle
+
+
+def test_square_off_reports_the_vwap_stop_when_it_hit_on_the_last_close(monkeypatch, no_sleep):
+    store = Store()
+    store.install(monkeypatch, [], {})
+    mkt = Market()
+    mkt.add("BSE", (9, 15), _flat(2500, 300))
+    mkt.add("BSE", (14, 15), _flat(2560, 45, v=50000))                       # 14:15 … 14:45 well above VWAP
+    monkeypatch.setattr(vx.md, "snapshots", mkt.snapshots)
+    store.pos["s"] = {"id": "s", "date": "2026-12-09", "status": "open", "strategyCode": vw.STRATEGY_CODE,
+                      "symbol": "BSE", "side": "SELL", "quantity": 10, "entryPrice": 2550.0, "isPaper": True,
+                      "userStrategyId": "d", "userId": "u", "entryMinute": at(14, 14),
+                      "entryCandleStart": at(14, 0), "instrumentKey": md.upstox_key("BSE")}
+    _checkpoint(14, 59)
+    s = store.pos["s"]
+    assert s["status"] == "squared_off" and s["exitReason"] == "vwap_sl" and s["exitPrice"] == 2560
+
+
+def test_square_off_still_happens_when_candles_are_unavailable(monkeypatch, no_sleep):
+    store = Store()
+    store.install(monkeypatch, [], {})
+    store.pos["y"] = {"id": "y", "date": "2026-12-09", "status": "open", "strategyCode": vw.STRATEGY_CODE,
+                      "symbol": "IRCON", "side": "BUY", "quantity": 138, "entryPrice": 180.0, "isPaper": True,
+                      "userStrategyId": "d", "userId": "u", "entryMinute": at(11, 14),
+                      "instrumentKey": md.upstox_key("IRCON")}
+
+    async def down(*a, **k):
+        raise RuntimeError("Upstox 503")
+    monkeypatch.setattr(vx.md, "snapshots", down)
 
     async def ltps(symbols):
-        return {s: 512.0 for s in symbols}
+        return {s: 182.5 for s in symbols}
     monkeypatch.setattr(vx, "_ltps", ltps)
-    out = run(vx.time_exit())
-    assert out == {"closed": 1, "failed": 0, "skipped": 0}
-    assert store.pos["x"]["exitReason"] == "time_exit" and store.pos["x"]["pnl"] == 350.0
-    assert store.status["dep3"] == "trade_closed"
-
+    out = _checkpoint(14, 59)
+    assert out["status"] == "square_off_without_candles" and out["closed"] == 1
+    y = store.pos["y"]
+    assert y["exitReason"] == "time_exit" and y["exitPrice"] == 182.5 and y["pnl"] == pytest.approx(2.5 * 138)
 
 def test_live_upstox_exit_sizes_from_broker_and_refuses_wrong_direction(monkeypatch, no_sleep):
     store = Store()
@@ -488,19 +457,10 @@ def test_live_upstox_exit_sizes_from_broker_and_refuses_wrong_direction(monkeypa
     assert store.pos["b"]["pendingExitReason"] == "vwap_sl"           # retried next minute
 
 
-def test_pending_exit_is_retried_every_minute():
-    snap = md.build_snapshot("BSE", rows_for(_flat(2500, 40)), None, at(9, 55, 58))
+def test_pending_exit_is_retried_on_the_next_minute():
+    snap = md.build_snapshot("BSE", rows_for(_flat(2500, 40)), None, at(9, 55, 59))
     pos = {"side": "BUY", "entryPrice": 2500, "entryMinute": at(9, 44), "pendingExitReason": "vwap_sl"}
     assert vx.evaluate_position(pos, snap, False)["exit"] == "vwap_sl"
-
-
-def test_peak_ignores_the_entry_minute():
-    # the entry minute (09:44) spiked to 530 BEFORE the 09:44:58 entry — it must not arm the trail
-    path = _flat(500, 29) + [(500, 530, 499, 508, 100)] + [(508, 509, 507, 508, 100)]
-    snap = md.build_snapshot("BSE", rows_for(path), None, at(9, 45, 58))
-    pos = {"side": "BUY", "entryPrice": 508.0, "entryMinute": at(9, 44), "entryAt": at(9, 44, 58)}
-    dec = vx.evaluate_position(pos, snap, False)
-    assert dec["peak"] == 509 and dec["stop"] is None and dec["exit"] is None
 
 
 def test_live_feed_marks_longs_positive(monkeypatch):
@@ -591,12 +551,13 @@ def test_live_jainam_entry_payload(monkeypatch, no_sleep):
 
 # ── One entry per stock per day: the edge cases ───────────────────────────────
 
-def _gmdc_buy_market(mkt):
-    """GMDCLTD signals BUY at 09:44:58 and again at 09:59:58."""
+def _gmdc_buy_market(mkt, with_0945=True):
+    """GMDCLTD signals BUY at 09:44:59 (close 500 above VWAP) and again at 09:59:59."""
     mkt.add("GMDCLTD", (9, 15), [(486, 487, 485, 486, 3000)] + [(489, 489.5, 488.5, 489, 1000)] * 13
             + [(490, 492, 489.5, 491, 2000)])
     mkt.add("GMDCLTD", (9, 30), _flat(495, 14) + [(498, 500.5, 497.5, 500, 3000)])
-    mkt.add("GMDCLTD", (9, 45), _flat(505, 15))
+    if with_0945:
+        mkt.add("GMDCLTD", (9, 45), _flat(505, 15))
 
 
 def _live_setup(monkeypatch, deployments, outcomes, net_reads):
@@ -689,3 +650,105 @@ def test_redeploy_same_day_cannot_reenter_the_stock(monkeypatch, no_sleep):
                         "userId": "u", "brokerAccountId": "acc", "isPaper": False}
     _checkpoint(9, 44)
     assert placed == [] and len(store.pos) == 1
+
+
+# ── VWAP-only stop, :59 timing, IRCON ─────────────────────────────────────────
+
+def test_ircon_is_in_the_universe():
+    assert vw.SYMBOLS == ("DATAPATTNS", "GODFRYPHLP", "GMDCLTD", "BSE", "IRCON")
+    assert md.upstox_key("IRCON") == "NSE_EQ|INE962Y01021"
+    assert vw.monthly_quantity(180.0) == 138                     # floor(25,000 / 180)
+    rows = md.parse_instrument_rows([{"segment": "NSE_EQ", "isin": "INE962Y01021", "trading_symbol": "IRCON",
+                                      "exchange_token": "4986", "instrument_key": "NSE_EQ|INE962Y01021"}])
+    assert md.broker_instrument("IRCON", "kotak", rows) == "nse_cm|4986|IRCON-EQ"
+    assert md.broker_instrument("IRCON", "jainam", rows) == "4986"
+
+
+def test_no_trailing_stop_left_in_the_rules():
+    assert not [n for n in dir(vw) if "trail" in n.lower() or "peak" in n.lower()]
+
+
+def test_prices_are_read_and_orders_sent_at_second_59(monkeypatch):
+    store = Store()
+    dep = {"id": "d59", "userId": "u", "strategyCode": vw.STRATEGY_CODE, "status": "enabled",
+           "brokerName": "upstox", "stockMultipliers": {"GMDCLTD": 1}}
+    store.install(monkeypatch, [dep], {"u": {"paperTrading": True}})
+    seen = {}
+
+    async def sleep_until(target, label):
+        seen["target"] = target
+    monkeypatch.setattr(ex, "_sleep_until", sleep_until)
+    mkt = Market()
+    _gmdc_buy_market(mkt)
+
+    async def snaps(symbols=vw.SYMBOLS, now=None):
+        seen["as_of"] = now
+        return await mkt.snapshots(symbols, now)
+    monkeypatch.setattr(vx.md, "snapshots", snaps)
+    _checkpoint(9, 44)
+    assert vx.check_second() == 59.0
+    assert seen["target"] == at(9, 44, 59) and seen["as_of"] == at(9, 44, 59)
+    assert next(iter(store.pos.values()))["status"] == "open"
+
+
+def test_spikes_never_exit_only_the_vwap_stop_does(monkeypatch, no_sleep):
+    store = Store()
+    dep = {"id": "dep1", "userId": "u1", "strategyId": vw.STRATEGY_ID, "strategyCode": vw.STRATEGY_CODE,
+           "status": "enabled", "brokerName": "upstox", "brokerAccountId": "acc1",
+           "stockMultipliers": {"GMDCLTD": 1}}
+    store.install(monkeypatch, [dep], {"u1": {"paperTrading": True, "username": "Asha"}})
+    mkt = Market()
+    _gmdc_buy_market(mkt, with_0945=False)
+    monkeypatch.setattr(vx.md, "snapshots", mkt.snapshots)
+
+    _checkpoint(9, 44)                                     # BUY 50 @ ₹500 at 09:44:59
+    p = next(iter(store.pos.values()))
+    pid = p["id"]
+    assert p["side"] == "BUY" and p["quantity"] == 50 and p["entryPrice"] == 500 and p["status"] == "open"
+    assert "trailSl" not in p and "peakPrice" not in p
+    assert store.status["dep1"] == "trade_active"
+
+    # 09:45 candle spikes to 520 then gives most of it back: no trailing stop any more, so the
+    # minute checks do nothing, and at 09:59 only ONE post-entry candle exists.
+    mkt.add("GMDCLTD", (9, 45), [(509, 520, 508, 518, 2000)] + _flat(503, 14))
+    for m in (46, 50, 58):
+        assert _checkpoint(9, m)["status"] == "idle"
+    _checkpoint(9, 59)
+    assert store.pos[pid]["status"] == "open"
+
+    # 10:00 and 10:15 both close below VWAP → VWAP SL at 10:29:59, at the 2nd close
+    mkt.add("GMDCLTD", (10, 0), _flat(480, 15, v=20000))
+    _checkpoint(10, 14)                                    # only one close below so far
+    assert store.pos[pid]["status"] == "open"
+    mkt.add("GMDCLTD", (10, 15), _flat(479, 15, v=20000))
+    _checkpoint(10, 29)
+    p = store.pos[pid]
+    assert p["status"] == "squared_off" and p["exitReason"] == "vwap_sl" and p["exitPrice"] == 479
+    assert p["pnl"] == pytest.approx((479 - 500) * 50)
+
+    # the market now signals SHORT — but GMDCLTD has had its one trade today
+    mkt.add("GMDCLTD", (10, 30), _flat(478, 15, v=20000))
+    _checkpoint(10, 44)
+    assert len(store.pos) == 1
+
+
+def test_minute_checks_skip_data_unless_an_exit_must_be_retried(monkeypatch, no_sleep):
+    store = Store()
+    store.install(monkeypatch, [], {})
+    store.pos["o"] = {"id": "o", "date": "2026-12-09", "status": "open", "strategyCode": vw.STRATEGY_CODE,
+                      "symbol": "BSE", "side": "BUY", "quantity": 10, "entryPrice": 2500.0, "isPaper": True,
+                      "userStrategyId": "d", "userId": "u", "entryMinute": at(9, 44),
+                      "instrumentKey": md.upstox_key("BSE")}
+
+    async def boom(*a, **k):
+        raise AssertionError("market data fetched on a quiet minute")
+    monkeypatch.setattr(vx.md, "snapshots", boom)
+    assert _checkpoint(10, 3)["status"] == "idle"
+
+    store.pos["o"]["pendingExitReason"] = "vwap_sl"        # the 09:59 exit failed → retried at 10:03
+    mkt = Market()
+    mkt.add("BSE", (9, 15), _flat(2490, 49))
+    monkeypatch.setattr(vx.md, "snapshots", mkt.snapshots)
+    _checkpoint(10, 3)
+    assert store.pos["o"]["status"] == "squared_off" and store.pos["o"]["exitReason"] == "vwap_sl"
+    assert store.pos["o"]["exitPrice"] == 2490

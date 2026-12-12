@@ -17,12 +17,13 @@ Crude Oil Mini — MCX CRUDEOILM straddle (Mon–Fri):
   +3m       execute_crude_exit (last retry, before the close)
   +4m       eod_cleanup_crude
 
-VWAP Intraday — 4 NSE stocks, MIS (Mon–Fri):
+VWAP Intraday — 5 NSE stocks, MIS (Mon–Fri):
   09:20               vwap_pre_open      — NSE tokens, this month's quantities, broker checks
-  09:44:57–14:59:57   vwap_checkpoint    — every minute: stage at :57, prices + orders at :58
-                                           (1-min trailing stop; 15-min VWAP stop + entries)
-  15:00:00            vwap_time_exit     — square off everything still open
-  15:00:30, 15:02     vwap_time_exit (retry)
+  09:44:57–14:59:57   vwap_checkpoint    — every minute: stage at :57, prices + orders at :59
+                                           (15-min closes: VWAP stop + entries; other minutes
+                                           only retry an exit that failed)
+  14:59:59            (inside the 14:59 vwap_checkpoint) square off everything still open
+  15:00:05, 15:01     vwap_time_exit     — backup square-off for anything still open
   15:05               vwap_eod
 
 Kotak Neo (Mon–Fri):
@@ -227,7 +228,7 @@ def start_scheduler() -> AsyncIOScheduler | None:
         replace_existing=True,
         misfire_grace_time=300,
     )
-    # Two triggers cover 09:44:57 … 14:59:57. Each run stages at :57 and acts at :58; a run that
+    # Two triggers cover 09:44:57 … 14:59:57. Each run stages at :57 and acts at :59; a run that
     # starts more than 2 s late is dropped rather than acting on a stale minute.
     for job_id, hour, minute in (("vwap_checkpoint_open", "9", "44-59"), ("vwap_checkpoint", "10-14", "*")):
         _scheduler.add_job(
@@ -239,21 +240,22 @@ def start_scheduler() -> AsyncIOScheduler | None:
             max_instances=1,
             coalesce=True,
         )
+    # The square-off itself runs inside the 14:59 checkpoint at 14:59:59. These are its backups:
+    # anything that checkpoint could not close (or all of it, if that run was skipped).
     _scheduler.add_job(
         _run_async(vwap_execution.time_exit),
-        CronTrigger(day_of_week=_WEEKDAYS, hour=15, minute=0, second=0, timezone=IST),
+        CronTrigger(day_of_week=_WEEKDAYS, hour=15, minute=0, second=5, timezone=IST),
         id="vwap_time_exit",
         replace_existing=True,
         misfire_grace_time=45,
     )
-    for job_id, minute, second in (("vwap_time_exit_retry", 0, 30), ("vwap_time_exit_last_retry", 2, 0)):
-        _scheduler.add_job(
-            _run_async(lambda: vwap_execution.time_exit(retry=True)),
-            CronTrigger(day_of_week=_WEEKDAYS, hour=15, minute=minute, second=second, timezone=IST),
-            id=job_id,
-            replace_existing=True,
-            misfire_grace_time=30,
-        )
+    _scheduler.add_job(
+        _run_async(lambda: vwap_execution.time_exit(retry=True)),
+        CronTrigger(day_of_week=_WEEKDAYS, hour=15, minute=1, second=0, timezone=IST),
+        id="vwap_time_exit_retry",
+        replace_existing=True,
+        misfire_grace_time=30,
+    )
     _scheduler.add_job(
         _run_sync(vwap_execution.eod_summary),
         CronTrigger(day_of_week=_WEEKDAYS, hour=15, minute=5, timezone=IST),

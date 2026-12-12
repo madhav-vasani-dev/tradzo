@@ -1,11 +1,11 @@
 """Market data for the VWAP Intraday strategy (Upstox, admin market-data token).
 
-Signals are the same for every user, so data is fetched ONCE per checkpoint for the 4 stocks,
+Signals are the same for every user, so data is fetched ONCE per checkpoint for all the stocks,
 whatever broker each user trades on.
 
-Per checkpoint (the 58th second of a minute):
+Per checkpoint (the 59th second of a minute):
   1. Upstox Intraday Candle V3, 1-minute candles for today (one call per stock, concurrently).
-  2. Upstox OHLC Quotes V3 (interval I1) for all 4 stocks in one call: LTP, the minute that is
+  2. Upstox OHLC Quotes V3 (interval I1) for all stocks in one call: LTP, the minute that is
      still forming (live_ohlc) and the previous minute (prev_ohlc, in case the candle API lags).
   3. Merge, set the forming minute's close to the LTP, roll up into session-aligned 15-minute
      candles and compute the cumulative VWAP (strategies/vwap_intraday.py).
@@ -386,7 +386,7 @@ _instr_lock = threading.Lock()
 
 
 def parse_instrument_rows(data) -> dict[str, dict]:
-    """Pick our 4 NSE_EQ rows out of Upstox's NSE instrument file (pure)."""
+    """Pick our NSE_EQ rows out of Upstox's NSE instrument file (pure)."""
     want = {isin: sym for sym, isin in vw.STOCKS}
     out: dict[str, dict] = {}
     for r in data if isinstance(data, list) else []:

@@ -267,7 +267,7 @@ async def vwap_pre_open_check(admin: dict = Depends(get_current_admin)):
 
 @router.get("/vwap/snapshot")
 async def vwap_snapshot(admin: dict = Depends(get_current_admin)):
-    """Today's 15-minute candles with VWAP for the 4 stocks, as the engine sees them now."""
+    """Today's 15-minute candles with VWAP for every stock, as the engine sees them now."""
     _require_firestore()
     from services import vwap_execution
     try:
@@ -292,7 +292,7 @@ async def vwap_month_basis(force: bool = False, current_user: dict = Depends(get
 
 @router.post("/trigger-vwap-exit")
 async def trigger_vwap_exit(admin: dict = Depends(get_current_admin)):
-    """Square off every open VWAP Intraday position now (same as the 15:00 exit)."""
+    """Square off every open VWAP Intraday position now (same as the 14:59:59 square-off)."""
     _require_firestore()
     from services import vwap_execution
     summary = await vwap_execution.time_exit()

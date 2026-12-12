@@ -1,14 +1,16 @@
-"""VWAP Intraday (4 NSE stocks, MIS) — scheduled jobs and order flow. Rules: strategies/vwap_intraday.py.
+"""VWAP Intraday (5 NSE stocks, MIS) — scheduled jobs and order flow. Rules: strategies/vwap_intraday.py.
 
 Schedule (IST, Mon–Fri; see scheduler.py)
 -----------------------------------------
   09:20             pre_open_check   — NSE tokens, this month's quantities, broker readiness
-  09:44:57–14:59:57 run_checkpoint   — every minute: stage at :57, read prices at :58, then
-                                       * every minute : trailing-stop check on the 1-minute close
+  09:44:57–14:59:57 run_checkpoint   — every minute: stage at :57, read prices at :59, then
                                        * xx:14/29/44/59: VWAP-stop check on the 15-minute close,
                                                          and (09:44 … 14:44) new entries
-  15:00:00          time_exit        — square off everything still open
-  15:00:30, 15:02   time_exit(retry) — anything the first pass could not close
+                                       * other minutes : only finish an exit that failed earlier
+                                         (no trailing stop — the VWAP stop is the only SL)
+                                       * 14:59:59      : SQUARE-OFF — everything still open is closed
+                                         (reason vwap_sl if the VWAP stop hit on that close)
+  15:00:05, 15:01   time_exit(retry) — backup: anything the 14:59:59 square-off could not close
   15:05             eod_summary
 
 One trade per stock per day per deployment. An entry first reserves a position document whose id
@@ -50,6 +52,7 @@ MAX_FAILED_ENTRIES = 2          # per stock per day — a rejected order (e.g. m
 VERIFY_ATTEMPTS = 3             # broker position reads after an entry whose outcome is unclear
 VERIFY_DELAY_SECONDS = 1.0
 FIRST_CHECK = vw.FIRST_ENTRY_CANDLE.replace(minute=vw.FIRST_ENTRY_CANDLE.minute + vw.CANDLE_MINUTES - 1)
+SQUARE_OFF_MINUTE = vw.TIME_EXIT.replace(second=0)      # the 14:59 checkpoint squares off at :59
 
 _entry_lock = threading.Lock()
 
@@ -59,7 +62,7 @@ def trading_enabled() -> bool:
 
 
 def check_second() -> float:
-    return float(getattr(settings, "vwap_check_second", 58.0))
+    return float(getattr(settings, "vwap_check_second", 59.0))
 
 
 # ── Firestore helpers ─────────────────────────────────────────────────────────
@@ -99,48 +102,30 @@ def _reserve(doc_id: str, data: dict) -> bool:
 def evaluate_position(pos: dict, snap: md.StockSnapshot, fifteen_minute_close: bool) -> dict:
     """Decide what to do with one open position at a checkpoint.
 
-    Returns {"exit": reason | None, "price": close used, "updates": {field: value}} where
-    `updates` carries the new peak / trailing stop to persist.
+    The only stop-loss is the VWAP stop: 2 consecutive completed 15m closes after the entry candle
+    on the wrong side of VWAP, checked on 15-minute closes. Returns {"exit": reason | None,
+    "price": close used, "updates": {field: value}} (`updates` = the latest VWAP, for display).
     """
     side = pos.get("side") or vw.BUY
-    entry = float(pos.get("entryPrice") or 0)
     anchor = pos.get("entryMinute") or pos.get("entryAt")
     entry_minute = ex._to_dt(anchor).astimezone(md.IST).replace(second=0, microsecond=0)
     entry_candle = ex._to_dt(pos["entryCandleStart"]).astimezone(md.IST) if pos.get("entryCandleStart") \
         else vw.bucket_start(entry_minute)
 
-    peak = pos.get("peakPrice")
-    peak = float(peak) if peak else entry
-    for c in snap.minutes:
-        if c.start > entry_minute:                    # only price action AFTER the entry
-            peak = vw.update_peak(side, peak, c.high, c.low)
-
-    level, step = vw.trail_level(side, entry, peak)
-    prev_sl = pos.get("trailSl")
-    stop = vw.ratchet(side, float(prev_sl) if prev_sl else None, level)
-    step = max(int(pos.get("trailStep") or 0), step)
-
     cur = snap.current_minute()
     close = cur.close if cur else snap.ltp
 
     updates: dict = {}
-    if round(peak, 4) != round(float(pos.get("peakPrice") or 0), 4):
-        updates["peakPrice"] = round(peak, 4)
-    if stop is not None and (prev_sl is None or round(stop, 4) != round(float(prev_sl), 4)):
-        updates.update(trailSl=round(stop, 4), slPrice=round(stop, 2), trailStep=step)
-
     reason = None
     if pos.get("pendingExitReason"):
         reason = pos["pendingExitReason"]             # an earlier exit attempt failed: finish it
-    elif vw.trail_stop_hit(side, close, stop):
-        reason = "trail_sl"
     elif fifteen_minute_close:
         pair = snap.last_two_15m()
         if pair and vw.vwap_stop_hit(side, pair[0], pair[1], entry_candle):
             reason = "vwap_sl"
         if pair:
             updates["lastVwap"] = round(pair[1].vwap, 4)
-    return {"exit": reason, "price": close, "updates": updates, "stop": stop, "peak": peak}
+    return {"exit": reason, "price": close, "updates": updates}
 
 
 def entry_signals(snaps: dict[str, md.StockSnapshot]) -> dict[str, dict]:
@@ -223,7 +208,7 @@ def _activity(event: str, msg: str, pos_or_item: dict, severity: str = "info", *
 
 # ── Exit ──────────────────────────────────────────────────────────────────────
 
-_REASON_LABEL = {"vwap_sl": "VWAP SL", "trail_sl": "TRAIL SL", "time_exit": "15:00 EXIT",
+_REASON_LABEL = {"vwap_sl": "VWAP SL", "time_exit": "14:59:59 SQUARE-OFF",
                  "manual_exit": "MANUAL EXIT"}
 
 
@@ -309,7 +294,7 @@ async def exit_position(pos: dict, reason: str, ref_price: float, accounts: dict
         position_service.update_position(pos["id"], {"exitFailedAt": ex._now_ist(), "pendingExitReason": reason})
         position_service.release_position_claim(pos["id"])
         _activity("exit_error", f"{_REASON_LABEL.get(reason, reason)} for {pos.get('symbol')} FAILED — {exc}{note}. "
-                  f"Tradzo will retry at the next check; the 15:00 exit retries too.", pos, "error", reason=reason)
+                  f"Tradzo will retry at the next check and in the 15:00 backup pass.", pos, "error", reason=reason)
         return "failed"
 
 
@@ -379,7 +364,7 @@ async def _enter(item: dict, sym: str, sig: dict, qty: int, multiple: int, instr
             "prevCandle": prev.start.strftime("%H:%M"), "prevClose": round(prev.close, 4),
             "prevVwap": round(prev.vwap, 4), "candle": cur.start.strftime("%H:%M"),
             "close": round(cur.close, 4), "vwap": round(cur.vwap, 4)},
-        "slOrderId": None, "slPrice": None, "trailSl": None, "trailStep": 0,
+        "slOrderId": None, "slPrice": None,
         "exitAt": None, "exitPrice": None, "exitOrderId": None, "exitReason": None, "pnl": None,
     }
     try:
@@ -431,7 +416,7 @@ async def _enter(item: dict, sym: str, sig: dict, qty: int, multiple: int, instr
     fired_at = ex._now_ist()
     position_service.update_position(doc_id, {
         "status": "open", "quantity": filled, "entryPrice": round(price, 4), "entryOrderId": order_id,
-        "entryAt": fired_at, "peakPrice": round(price, 4), "signalPrice": round(sig["price"], 4),
+        "entryAt": fired_at, "signalPrice": round(sig["price"], 4),
     })
     label = "LONG" if side == vw.BUY else "SHORT"
     _activity("order_placed",
@@ -474,7 +459,7 @@ async def _reconcile_pending(positions: list[dict], accounts: dict) -> None:
                 (p.get("signal") or {}).get("close") or 0)
             qty = min(abs(net), int(p.get("requestedQty") or p.get("quantity") or abs(net)))
             position_service.update_position(p["id"], {"status": "open", "quantity": qty, "entryPrice": px,
-                                                       "peakPrice": px, "entryRecovered": True})
+                                                       "entryRecovered": True})
             _activity("order_placed", f"VWAP {p.get('symbol')} entry recovered from the broker: "
                       f"{qty}@₹{px:.2f}", p, "warning")
         else:
@@ -508,19 +493,21 @@ async def _stage_entries(today: str, accounts: dict, users: dict) -> list[dict]:
 # ── The per-minute checkpoint ─────────────────────────────────────────────────
 
 async def run_checkpoint(now: datetime | None = None) -> dict:
-    """One checkpoint. Scheduled at hh:mm:57 — stages, then reads prices at hh:mm:58."""
+    """One checkpoint. Scheduled at hh:mm:57 — stages, then reads prices at hh:mm:59."""
     start = (now or ex._now_ist()).astimezone(md.IST)
     minute = start.replace(second=0, microsecond=0)
     t = minute.time()
-    if t < FIRST_CHECK or t >= vw.TIME_EXIT:
+    if t < FIRST_CHECK or t > SQUARE_OFF_MINUTE:
         return {"status": "outside_window"}
+    final = t == SQUARE_OFF_MINUTE                      # 14:59 → square off everything at :59
     target = minute + timedelta(seconds=check_second())
     fifteen = (minute.minute % vw.CANDLE_MINUTES) == (vw.CANDLE_MINUTES - 1)
     today = minute.strftime("%Y-%m-%d")
     t0 = _time.monotonic()
 
     todays = _positions_today(today)
-    open_pos = [p for p in todays if p.get("status") == "open"]
+    # Exits are decided on 15-minute closes only; other minutes just finish a failed exit.
+    open_pos = [p for p in todays if p.get("status") == "open" and (fifteen or p.get("pendingExitReason"))]
     want_entries = fifteen and trading_enabled() and vw.is_entry_candle(vw.bucket_start(minute))
     has_pending = any(p.get("status") == PENDING for p in todays)
     # Collection-wide reads only when they can be needed: entries (every 15 min) or a live exit.
@@ -553,16 +540,24 @@ async def run_checkpoint(now: datetime | None = None) -> dict:
         return {"status": "market_closed"}
     except Exception as exc:  # noqa: BLE001
         log.error("VWAP checkpoint %s: market data failed: %s", minute.strftime("%H:%M"), exc)
+        if final:
+            # Square-off must not wait for candles: close at the LTP instead.
+            return {"status": "square_off_without_candles", **(await time_exit())}
         ex._log("entry_error", f"VWAP {minute:%H:%M} check skipped — market data unavailable: {exc}", "error",
                 date_str=today)
         return {"status": "no_data", "error": str(exc)}
 
     tasks, labels = [], []
-    # Exits (every minute: trail; 15-minute closes: VWAP stop as well)
-    trail_writes = []
+    # Exits (15-minute closes: VWAP stop; any minute: retry of a failed exit)
+    state_writes = []
     for pos in open_pos:
         snap = snaps.get(pos.get("symbol"))
         if not snap:
+            if final:                                   # no candles for this stock: still square off
+                if not accounts and not pos.get("isPaper"):
+                    accounts = ex._accounts_by_id()
+                tasks.append(exit_position(pos, "time_exit", 0.0, accounts, users))
+                labels.append(("exit", pos.get("symbol"), "time_exit", None))
             continue
         try:
             dec = evaluate_position(pos, snap, fifteen)
@@ -570,13 +565,14 @@ async def run_checkpoint(now: datetime | None = None) -> dict:
             log.error("VWAP evaluate failed for %s: %s", pos.get("id"), exc)
             continue
         if dec["updates"]:
-            trail_writes.append((pos["id"], dec["updates"]))
+            state_writes.append((pos["id"], dec["updates"]))
             pos.update(dec["updates"])
-        if dec["exit"]:
+        reason = dec["exit"] or ("time_exit" if final else None)
+        if reason:
             if not accounts and not pos.get("isPaper"):
                 accounts = ex._accounts_by_id()
-            tasks.append(exit_position(pos, dec["exit"], dec["price"], accounts, users))
-            labels.append(("exit", pos.get("symbol"), dec["exit"], None))
+            tasks.append(exit_position(pos, reason, dec["price"], accounts, users))
+            labels.append(("exit", pos.get("symbol"), reason, None))
 
     # Entries (15-minute closes 09:44 … 14:44)
     entered = 0
@@ -623,11 +619,14 @@ async def run_checkpoint(now: datetime | None = None) -> dict:
             entered += 1
             active_deps[dep["id"]] = dep
 
-    for pid, upd in trail_writes:
+    for pid, upd in state_writes:
         try:
             position_service.update_position(pid, upd)
         except Exception as exc:  # noqa: BLE001
-            log.warning("VWAP trail write for %s failed: %s", pid, exc)
+            log.warning("VWAP state write for %s failed: %s", pid, exc)
+
+    if final:
+        _close_out_deployments({p.get("userStrategyId") for p in open_pos}, today)
 
     if entered:
         for dep_id, dep in active_deps.items():
@@ -647,7 +646,21 @@ async def run_checkpoint(now: datetime | None = None) -> dict:
     return summary
 
 
-# ── 15:00 time exit, EOD, manual square-off ───────────────────────────────────
+# ── Square-off backup, EOD, manual square-off ─────────────────────────────────
+
+def _close_out_deployments(dep_ids: set, today: str) -> None:
+    """Mark deployments 'trade_closed' once nothing of theirs is open any more."""
+    for dep_id in dep_ids:
+        if not dep_id or ex._stopped_reason(dep_id):
+            continue
+        try:
+            left = [p for p in position_service.get_open_positions_for_user_strategy(dep_id, today)
+                    if p.get("status") in ("open", position_service.CLOSING_STATUS)]
+            if not left:
+                firebase_service.update_user_strategy_status(dep_id, "trade_closed")
+        except Exception as exc:  # noqa: BLE001
+            log.warning("VWAP close-out status for %s failed: %s", dep_id, exc)
+
 
 async def _ltps(symbols: set[str]) -> dict[str, float]:
     from services import market_data_service
@@ -660,7 +673,11 @@ async def _ltps(symbols: set[str]) -> dict[str, float]:
 
 
 async def time_exit(retry: bool = False) -> dict:
-    """15:00 — square off every VWAP position still open (retry passes: whatever is left)."""
+    """Square off every VWAP position still open, at the LTP.
+
+    The scheduled square-off happens inside the 14:59 checkpoint at 14:59:59; this runs as the
+    backup at 15:00:05 and 15:01 (and directly from that checkpoint if its candles are unavailable).
+    """
     today = ex._today()
     pend = [p for p in _positions_today(today) if p.get("status") == PENDING]
     if pend:
@@ -669,7 +686,7 @@ async def time_exit(retry: bool = False) -> dict:
                  if p.get("strategyCode") == VWAP_CODE]
     if not positions:
         if not retry:
-            log.info("VWAP 15:00 exit: nothing open.")
+            log.info("VWAP square-off backup: nothing open.")
         return {"closed": 0, "failed": 0, "skipped": 0}
     accounts = ex._accounts_by_id()
     users = ex._users_by_id()
@@ -678,12 +695,7 @@ async def time_exit(retry: bool = False) -> dict:
                                      for p in positions], return_exceptions=True)
     summary = {"closed": sum(r == "closed" for r in results), "failed": sum(r == "failed" for r in results),
                "skipped": sum(r == "skipped" for r in results)}
-    for dep_id in {p.get("userStrategyId") for p in positions}:
-        if dep_id and not ex._stopped_reason(dep_id):
-            left = [p for p in position_service.get_open_positions_for_user_strategy(dep_id, today)
-                    if p.get("status") in ("open", position_service.CLOSING_STATUS)]
-            if not left:
-                firebase_service.update_user_strategy_status(dep_id, "trade_closed")
+    _close_out_deployments({p.get("userStrategyId") for p in positions}, today)
     log.info("VWAP time exit%s: %s", " (retry)" if retry else "", summary)
     return summary
 
