@@ -1148,7 +1148,11 @@ async def get_net_position(access_token: str, instrument_key: str, broker: str,
         if resp.status_code != 200:
             log.warning("Upstox positions failed %s: %s", resp.status_code, body)
             return None
-        rows = [r for r in (body.get("data") or []) if str(r.get("instrument_token")) == str(instrument_key)]
+        data = body.get("data") if isinstance(body, dict) else None
+        if not isinstance(data, list):
+            log.warning("Upstox positions: unrecognised response %s", str(body)[:200])
+            return None                                  # unknown, never "flat"
+        rows = [r for r in data if isinstance(r, dict) and str(r.get("instrument_token")) == str(instrument_key)]
         if not rows:
             return {"net_qty": 0, "buy_price": 0.0, "sell_price": 0.0, "realised": None, "found": False}
         realised = [r.get("realised") for r in rows if r.get("realised") is not None]

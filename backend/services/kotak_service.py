@@ -708,7 +708,7 @@ async def place_order(handle, *, segment: str, trading_symbol: str, side: str, q
     if tag:
         body["ig"] = tag[:20]
     resp = await _session_call(handle, "POST", PLACE_PATH, jdata=body, what="Kotak place order")
-    order_no = str((resp or {}).get("nOrdNo") or "").strip()
+    order_no = _order_no(resp)
     if not order_no:
         raise KotakError(f"Kotak place order returned no order number: {_brief(resp)}", payload=resp)
     log.info("Kotak order %s: %s %s %s qty=%s pr=%s tp=%s tag=%s", order_no, tt, pt, trading_symbol,
@@ -742,7 +742,16 @@ async def modify_order(handle, *, order_no: str, segment: str, trading_symbol: s
         "os": ORDER_SOURCE,
     }
     resp = await _session_call(handle, "POST", MODIFY_PATH, jdata=body, what="Kotak modify order")
-    return str((resp or {}).get("nOrdNo") or order_no)
+    return _order_no(resp) or str(order_no)
+
+
+def _order_no(resp: Any) -> str:
+    for d in (resp, (resp or {}).get("data") if isinstance(resp, dict) else None):
+        if isinstance(d, dict):
+            v = _pick(d, "nOrdNo", "orderNo", "order_no", "ordNo")
+            if v:
+                return str(v).strip()
+    return ""
 
 
 async def cancel_order(handle, order_no: str) -> dict:
@@ -752,12 +761,14 @@ async def cancel_order(handle, order_no: str) -> dict:
 
 
 async def order_history(handle, order_no: str) -> list[dict]:
-    resp = await _session_call(handle, "POST", HISTORY_PATH, jdata={"nOrdNo": str(order_no)},
-                               what="Kotak order history")
-    rows = resp.get("data") if isinstance(resp, dict) else resp
-    if isinstance(rows, dict):
-        rows = rows.get("data") or [rows]
-    return [r for r in (rows or []) if isinstance(r, dict)]
+    try:
+        resp = await _session_call(handle, "POST", HISTORY_PATH, jdata={"nOrdNo": str(order_no)},
+                                   what="Kotak order history")
+    except KotakError as exc:
+        if _is_empty_result(exc):
+            return []          # → status "unknown", never treated as filled or closed
+        raise
+    return _rows(resp)
 
 
 def _num(v: Any) -> float:
@@ -765,6 +776,55 @@ def _num(v: Any) -> float:
         return float(str(v).replace(",", ""))
     except (TypeError, ValueError):
         return 0.0
+
+
+# ── Response-shape tolerance ──────────────────────────────────────────────────
+# Kotak's documented and live responses differ (seen Dec 2026: no "data" wrapper on the
+# option chain, short field names). Everything below reads through these helpers so a
+# wrapper or a field-name variant can't silently turn into "no rows" or a 0 price.
+
+def _rows(resp: Any) -> list[dict]:
+    """Rows from a list, {"data": [...]}, {"data": {"data": [...]}}, or a single row dict."""
+    data = resp
+    for _ in range(3):
+        if isinstance(data, dict) and "data" in data and not _looks_like_row(data):
+            data = data["data"]
+        else:
+            break
+    if isinstance(data, dict):
+        data = [data] if _looks_like_row(data) else []
+    return [r for r in (data or []) if isinstance(r, dict)]
+
+
+_ROW_HINTS = ("nOrdNo", "ordSt", "trdSym", "tok", "exSeg", "flBuyQty", "exchange_token", "ltp")
+
+
+def _looks_like_row(d: dict) -> bool:
+    return any(k in d for k in _ROW_HINTS)
+
+
+def _pick(d: dict, *keys: str, default: Any = None) -> Any:
+    """First non-empty value among alias field names."""
+    for k in keys:
+        v = d.get(k)
+        if v not in (None, "", "--", "NA"):
+            return v
+    return default
+
+
+_EMPTY_CODES = {5203}
+_EMPTY_MSGS = ("no data", "no record", "no records", "no orders", "no order found", "no positions",
+               "no position found", "data not found")
+
+
+def _is_empty_result(exc: "KotakError") -> bool:
+    """Kotak answers an empty order book / positions list with an error (e.g. "No Data")."""
+    if exc.session_invalid:
+        return False
+    if exc.code in _EMPTY_CODES:
+        return True
+    msg = str(exc).lower()
+    return any(m in msg for m in _EMPTY_MSGS)
 
 
 def _row_time(r: dict) -> float:
@@ -785,7 +845,8 @@ def normalise_order_state(rows: list[dict]) -> dict:
                 "message": "no order history", "order_type": "", "price": 0.0, "trigger": 0.0}
     # History is newest-first in Kotak's samples; sort defensively when timestamps exist.
     ordered = sorted(rows, key=_row_time, reverse=True) if any(_row_time(r) for r in rows) else list(rows)
-    statuses = [str(r.get("ordSt") or r.get("stat") or "").strip().lower() for r in ordered]
+    statuses = [str(_pick(r, "ordSt", "orderStatus", "order_status", "status", "stat", default="")).strip().lower()
+                for r in ordered]
 
     status = "open"
     if any(s in TERMINAL_COMPLETE for s in statuses):
@@ -797,20 +858,21 @@ def normalise_order_state(rows: list[dict]) -> dict:
     elif not any(statuses):
         status = "unknown"
 
-    filled = int(max((_num(r.get("fldQty")) for r in ordered), default=0))
+    filled = int(max((_num(_pick(r, "fldQty", "filledQty", "filled_quantity", default=0)) for r in ordered),
+                     default=0))
     avg = 0.0
     for r in ordered:
-        a = _num(r.get("avgPrc"))
+        a = _num(_pick(r, "avgPrc", "avgPrice", "average_price", default=0))
         if a > 0:
             avg = a
             break
     latest = ordered[0]
-    msg = str(latest.get("rejRsn") or "")
+    msg = str(_pick(latest, "rejRsn", "rejectionReason", "rejection_reason", default=""))
     if msg in ("--", "NA"):
         msg = ""
     if status == "rejected" and not msg:
         for r in ordered:
-            m = str(r.get("rejRsn") or "")
+            m = str(_pick(r, "rejRsn", "rejectionReason", "rejection_reason", default=""))
             if m and m not in ("--", "NA"):
                 msg = m
                 break
@@ -821,9 +883,9 @@ def normalise_order_state(rows: list[dict]) -> dict:
         "avg_price": avg,
         "message": msg,
         "raw_status": statuses[0] if statuses else "",
-        "order_type": str(latest.get("prcTp") or "").upper(),
-        "price": _num(latest.get("prc")),
-        "trigger": _num(latest.get("trgPrc")),
+        "order_type": str(_pick(latest, "prcTp", "orderType", "order_type", default="")).upper(),
+        "price": _num(_pick(latest, "prc", "price", default=0)),
+        "trigger": _num(_pick(latest, "trgPrc", "triggerPrice", "trigger_price", default=0)),
     }
 
 
@@ -832,9 +894,13 @@ async def order_state(handle, order_no: str) -> dict:
 
 
 async def order_book(handle) -> list[dict]:
-    resp = await _session_call(handle, "GET", ORDER_BOOK_PATH, what="Kotak order book")
-    rows = resp.get("data") if isinstance(resp, dict) else resp
-    return [r for r in (rows or []) if isinstance(r, dict)]
+    try:
+        resp = await _session_call(handle, "GET", ORDER_BOOK_PATH, what="Kotak order book")
+    except KotakError as exc:
+        if _is_empty_result(exc):
+            return []
+        raise
+    return _rows(resp)
 
 
 _OPEN_STATES = {"open", "open pending", "trigger pending", "validation pending", "put order req received",
@@ -847,17 +913,22 @@ async def cancel_open_orders(handle, instrument_key: str, side: str = "B") -> li
     seg, tok, sym = parse_instrument_key(instrument_key)
     cancelled = []
     for r in await order_book(handle):
-        if str(r.get("trdSym") or "").upper() != sym.upper() and str(r.get("tok") or "") != str(tok):
+        r_sym = str(_pick(r, "trdSym", "trading_symbol", "tradingSymbol", default="")).upper()
+        r_tok = str(_pick(r, "tok", "token", "instrument_token", default=""))
+        if r_sym != sym.upper() and r_tok != str(tok):
             continue
-        if str(r.get("trnsTp") or "").upper()[:1] != side.upper()[:1]:
+        if str(_pick(r, "trnsTp", "transaction_type", "tt", default="")).upper()[:1] != side.upper()[:1]:
             continue
-        if str(r.get("ordSt") or "").strip().lower() not in _OPEN_STATES:
+        if str(_pick(r, "ordSt", "orderStatus", "order_status", default="")).strip().lower() not in _OPEN_STATES:
+            continue
+        no = str(_pick(r, "nOrdNo", "orderNo", "order_no", default=""))
+        if not no:
             continue
         try:
-            await cancel_order(handle, str(r.get("nOrdNo")))
-            cancelled.append(str(r.get("nOrdNo")))
+            await cancel_order(handle, no)
+            cancelled.append(no)
         except KotakError as exc:
-            log.warning("Could not cancel stray Kotak order %s: %s", r.get("nOrdNo"), exc)
+            log.warning("Could not cancel stray Kotak order %s: %s", no, exc)
     return cancelled
 
 
@@ -867,11 +938,30 @@ async def positions(handle) -> list[dict]:
     try:
         resp = await _session_call(handle, "GET", POSITIONS_PATH, what="Kotak positions")
     except KotakError as exc:
+        # Deliberately NOT treating "No Data" as flat here: exits size their closing order
+        # from this, and wrongly reading "flat" would leave a real position unmanaged.
+        # An error makes the exit retry instead, which is the safe failure.
         if exc.http_status not in (404, 405):
             raise
         resp = await _session_call(handle, "GET", POSITIONS_V2_PATH, what="Kotak positions v2")
-    rows = resp.get("data") if isinstance(resp, dict) else resp
-    return [r for r in (rows or []) if isinstance(r, dict)]
+    rows = _rows(resp)
+    if not rows and not _explicitly_empty(resp):
+        # Unknown shape: refuse to read it as "flat" (exits would skip a real position).
+        raise KotakError(f"Kotak positions: unrecognised response {_brief(resp)}", payload=resp)
+    return rows
+
+
+def _explicitly_empty(resp: Any) -> bool:
+    """True only for a response that clearly says "no rows": [], {"data": []} or {"data": {"data": []}}."""
+    data = resp
+    for _ in range(3):
+        if isinstance(data, list):
+            return len(data) == 0
+        if isinstance(data, dict) and "data" in data:
+            data = data["data"]
+        else:
+            return False
+    return isinstance(data, list) and not data
 
 
 def summarise_position_rows(rows: list[dict], segment: str, token: str, trading_symbol: str) -> dict:
@@ -883,10 +973,10 @@ def summarise_position_rows(rows: list[dict], segment: str, token: str, trading_
     """
     match = []
     for r in rows:
-        if str(r.get("exSeg") or "").lower() != segment.lower():
+        if str(_pick(r, "exSeg", "exchange_segment", "exchangeSegment", default="")).lower() != segment.lower():
             continue
-        tok = str(r.get("tok") or "").strip()
-        sym = str(r.get("trdSym") or "").strip()
+        tok = str(_pick(r, "tok", "token", "instrument_token", default="")).strip()
+        sym = str(_pick(r, "trdSym", "trading_symbol", "tradingSymbol", default="")).strip()
         if (tok and tok == str(token)) or (sym and sym.upper() == trading_symbol.upper()):
             match.append(r)
     if not match:
@@ -927,15 +1017,22 @@ async def quotes_ltp(handle, neo_symbols: list[str]) -> dict[str, float]:
     syms = ",".join(neo_symbols[:50])
     path = QUOTES_PATH.format(symbols=urllib.parse.quote(syms, safe="|,"), kind="ltp")
     resp = await _data_call(handle, path, what="Kotak quotes")
-    rows = resp if isinstance(resp, list) else (resp.get("data") if isinstance(resp, dict) else None) or []
     out: dict[str, float] = {}
-    for r in rows:
-        if not isinstance(r, dict):
+    wanted = set(neo_symbols[:50])
+    for r in _rows(resp):
+        seg = str(_pick(r, "exchange", "exSeg", "exchange_segment", default="")).lower()
+        tok = str(_pick(r, "exchange_token", "tk", "token", "tok", default=""))
+        ltp = _num(_pick(r, "ltp", "last_traded_price", "lp", "last_price", default=0))
+        if ltp <= 0:
             continue
-        key = f"{r.get('exchange') or ''}|{r.get('exchange_token') or ''}"
-        ltp = _num(r.get("ltp") or r.get("last_traded_price"))
-        if ltp > 0:
-            out[key] = ltp
+        key = f"{seg}|{tok}"
+        if key not in wanted:
+            match = next((w for w in wanted if w.lower() == key or w.split("|")[-1] == tok), None)
+            if match:
+                key = match
+            elif len(wanted) == 1:
+                key = next(iter(wanted))
+        out[key] = ltp
     return out
 
 
@@ -954,8 +1051,37 @@ async def expiries(handle, underlying: str, exchange: str, instrument_type: str 
     resp = await _data_call(handle, EXPIRIES_PATH, params={
         "underlying": underlying, "exchange": exchange, "instrument_type": instrument_type,
     }, what="Kotak expiries")
-    data = resp.get("data", resp) if isinstance(resp, dict) else {}
-    return sorted(str(e) for e in (data.get("expiries") or []))
+    data = resp
+    for _ in range(3):
+        if isinstance(data, dict) and isinstance(data.get("data"), (dict, list)):
+            data = data["data"]
+        else:
+            break
+    items = data if isinstance(data, list) else (
+        _pick(data, "expiries", "expiry", "expiryDates", "expiry_dates", default=[]) if isinstance(data, dict) else [])
+    if isinstance(items, (str, int)):
+        items = [items]
+    vals = []
+    for e in items or []:
+        v = _pick(e, "expiry", "expiryDt", "exp", "date", default="") if isinstance(e, dict) else e
+        if v not in (None, ""):
+            vals.append(str(v))
+    return sorted(set(vals), key=_expiry_sort_key)
+
+
+def _expiry_sort_key(v: str):
+    """Chronological order for ISO, DD-Mon-YYYY, DDMonYYYY or epoch expiries (text order isn't)."""
+    from datetime import datetime as _dt
+    s = v.strip()
+    if s.isdigit():
+        n = float(s)
+        return n / 1000.0 if n > 1e11 else n
+    for fmt in ("%Y-%m-%d", "%d-%b-%Y", "%d%b%Y", "%d-%m-%Y", "%d %b %Y", "%Y%m%d"):
+        try:
+            return _dt.strptime(s, fmt).timestamp()
+        except ValueError:
+            continue
+    return float("inf")
 
 
 async def option_chain(handle, *, exchange: str, underlying: str, expiry: str | None = None,

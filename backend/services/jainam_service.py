@@ -227,7 +227,12 @@ async def get_order_history(token: str, app_order_id: str) -> list[dict]:
         desc = body.get("description") or resp.text
         logger.error("Jainam order details failed: %s %s", resp.status_code, desc)
         raise RuntimeError(f"order_details_failed: {desc}")
-    return body.get("result", [])
+    result = body.get("result")
+    if isinstance(result, dict):
+        # Some XTS builds wrap the rows, others return a single order object.
+        inner = result.get("orderList") or result.get("orders")
+        result = inner if isinstance(inner, list) else [result]
+    return [r for r in (result or []) if isinstance(r, dict)]
 
 
 async def cancel_order(token: str, app_order_id: str) -> dict:
@@ -260,5 +265,14 @@ async def get_positions(token: str) -> list[dict]:
         desc = body.get("description") or resp.text
         logger.error("Jainam positions failed: %s %s", resp.status_code, desc)
         raise RuntimeError(f"positions_failed: {desc}")
-    result = body.get("result", {})
-    return result.get("positionList", []) if isinstance(result, dict) else (result or [])
+    result = body.get("result")
+    if isinstance(result, list):
+        return [r for r in result if isinstance(r, dict)]
+    if isinstance(result, dict):
+        rows = result.get("positionList")
+        if rows is None:
+            rows = result.get("positions")
+        if isinstance(rows, list):
+            return [r for r in rows if isinstance(r, dict)]
+    # Unknown shape: refuse to read it as "flat" (exits would skip a real position).
+    raise RuntimeError(f"positions_failed: unrecognised response {str(body)[:200]}")
