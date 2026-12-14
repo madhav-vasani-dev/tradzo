@@ -71,11 +71,13 @@ export class AuthComponent implements OnInit {
     } else {
       createUserWithEmailAndPassword(this.auth, email, password).then((resp) => {
         const userRef = doc(this.firestore, `users/${resp.user.uid}`);
+        // merge: AuthService.ensureUserDoc may already have created the full record (uid,
+        // flags, createdAt) on the auth-state change — never replace it, only add to it.
         setDoc(userRef, {
+          uid: resp.user.uid,
           username: username,
           email: email,
-          createdAt: new Date().toISOString()
-        });
+        }, { merge: true });
         
         this.isLoading = false;
         this.messageService.add({ severity: 'success', summary: 'Account Created', detail: 'You have signed up successfully!' });

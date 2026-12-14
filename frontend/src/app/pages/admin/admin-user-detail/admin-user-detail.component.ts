@@ -41,7 +41,7 @@ export class AdminUserDetailComponent implements OnInit, OnDestroy {
   ngOnInit() {
     this.uid = this.route.snapshot.paramMap.get('uid')!;
     this.load();
-    this.timer = setInterval(() => { if (!document.hidden) this.load(true); }, 30000);
+    this.timer = setInterval(() => { if (!document.hidden) this.load(true); }, 60000);
   }
 
   ngOnDestroy() { if (this.timer) clearInterval(this.timer); }

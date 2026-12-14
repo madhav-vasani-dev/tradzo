@@ -52,7 +52,9 @@ export class AdminControlCenterComponent implements OnInit, OnDestroy {
 
   ngOnInit() {
     this.load();
-    this.timer = setInterval(() => { if (!document.hidden) this.load(true); }, 30000);
+    // Each refresh reads today's whole activity log: keep it to once a minute, and only
+    // while the tab is visible.
+    this.timer = setInterval(() => { if (!document.hidden) this.load(true); }, 60000);
   }
 
   ngOnDestroy() { if (this.timer) clearInterval(this.timer); }

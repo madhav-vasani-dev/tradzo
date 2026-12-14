@@ -44,10 +44,11 @@ service cloud.firestore {
 
     // ── brokerAccounts ────────────────────────────────────────────────────────
     // Metadata only (no tokens/keys — those live in the backend). Owner or admin.
+    // Created, updated and deleted only by the backend (connect / disconnect / token
+    // refresh), so a user can't mark their own account connected or as the market-data source.
     match /brokerAccounts/{id} {
-      allow read:         if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
-      allow create:       if isSignedIn() && request.resource.data.userId == request.auth.uid;
-      allow update, delete: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow read:  if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow write: if false;
     }
 
     // ── userStrategies (deployments) ──────────────────────────────────────────

@@ -67,7 +67,21 @@ export class AuthService {
     const userRef = doc(this.firestore, `users/${fbUser.uid}`);
     try {
       const snap = await runInInjectionContext(this.injector, () => getDoc(userRef));
-      if (snap.exists()) return;
+      if (snap.exists()) {
+        // Heal records written without these fields (e.g. by the old email sign-up form,
+        // which replaced this record and dropped uid). isAdmin/isSuperUser are never
+        // touched here: Firestore rules forbid users writing them.
+        const data = snap.data() as Record<string, unknown>;
+        const fix: Record<string, unknown> = {};
+        if (data['uid'] !== fbUser.uid) fix['uid'] = fbUser.uid;
+        if (!data['createdAt']) fix['createdAt'] = serverTimestamp();
+        if (!Array.isArray(data['deployedStrategyIds'])) fix['deployedStrategyIds'] = [];
+        if (data['brokerConnected'] === undefined) fix['brokerConnected'] = false;
+        if (Object.keys(fix).length) {
+          await runInInjectionContext(this.injector, () => setDoc(userRef, fix, { merge: true }));
+        }
+        return;
+      }
 
       const username =
         fbUser.displayName || (fbUser.email ? fbUser.email.split('@')[0] : 'User');

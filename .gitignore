@@ -55,3 +55,7 @@ Thumbs.db
 
 # AWS and SSH private keys
 *.pem
+
+# Legacy local credential store (credentials now live in Firestore, encrypted)
+backend/credentials_store.enc
+backend/token_store.enc
