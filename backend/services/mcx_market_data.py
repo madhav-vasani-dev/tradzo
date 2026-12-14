@@ -301,12 +301,10 @@ async def _kotak_futures(handle) -> dict[date, tuple[str, str, float]]:
     out: dict[date, tuple[str, str, float]] = {}
     chain = await kotak_service.option_chain(handle, exchange=KOTAK_SEGMENT, underlying=UNDERLYING,
                                              instrument_type="fut")
-    for f in chain.get("fut") or []:
-        inst = f.get("inst") or f.get("instrument") or {}
-        exp = _parse_date(inst.get("expiryDt"))
+    for f in kotak_service.chain_futures(chain):
+        exp = _parse_date(f["expiry"])
         if exp:
-            out[exp] = (str(inst.get("neoSymbol") or ""), str(inst.get("symbol") or ""),
-                        kotak_service._num((f.get("quote") or {}).get("ltp")))
+            out[exp] = (f["neo"], f["symbol"], f["ltp"])
     if not out:
         # Fall back to the expiries API + one single-contract futures chain per expiry.
         for e in await kotak_service.expiries(handle, UNDERLYING, KOTAK_SEGMENT, "fut"):
@@ -315,10 +313,9 @@ async def _kotak_futures(handle) -> dict[date, tuple[str, str, float]]:
                 continue
             ch = await kotak_service.option_chain(handle, exchange=KOTAK_SEGMENT, underlying=UNDERLYING,
                                                   instrument_type="fut", expiry=fexp.isoformat())
-            for f in ch.get("fut") or []:
-                inst = f.get("inst") or f.get("instrument") or {}
-                out[fexp] = (str(inst.get("neoSymbol") or ""), str(inst.get("symbol") or ""),
-                             kotak_service._num((f.get("quote") or {}).get("ltp")))
+            for f in kotak_service.chain_futures(ch):
+                if _parse_date(f["expiry"]) in (None, fexp):
+                    out[fexp] = (f["neo"], f["symbol"], f["ltp"])
     return out
 
 

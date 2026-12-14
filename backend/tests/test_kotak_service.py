@@ -249,3 +249,93 @@ def test_chain_parsing():
     assert strikes[6100.0]["CE"]["key"] == "mcx_fo|111|CRUDEOILM26OCT6100CE"
     assert strikes[6100.0]["PE"]["ltp"] == 140.10
     assert ks.chain_lot_info(chain) == (1, 10.0)
+
+
+# ── Live option-chain shape (seen 14 Dec 2026): no "data" wrapper, future_contracts,
+#    inst.exp / strkPrc / optType ──────────────────────────────────────────────────
+
+LIVE_FUT_CHAIN = {
+    "common_data": {"mktLot": "10", "multiplier": "1", "expiryDt": "2026-12-18",
+                    "unlSymbol": "CRUDEOILM", "exSeg": "mcx_fo"},
+    "call": [], "put": [],
+    "future_contracts": [{"inst": {"neoSymbol": "mcx_fo|576265", "symbol": "CRUDEOILM18DEC26FUT",
+                                   "optType": "XX", "strkPrc": "0", "exp": "2026-12-18"},
+                          "quote": {"ltp": "5321.00"}}],
+}
+
+
+def test_option_chain_accepts_top_level_payload(monkeypatch):
+    import asyncio
+    from services import kotak_service as ks
+
+    async def fake_call(handle, path, params=None, what=""):
+        return LIVE_FUT_CHAIN
+    monkeypatch.setattr(ks, "_data_call", fake_call)
+    chain = asyncio.run(ks.option_chain(object(), exchange="mcx_fo", underlying="CRUDEOILM",
+                                        instrument_type="fut", expiry="2026-12-18"))
+    assert chain is LIVE_FUT_CHAIN
+    assert ks.chain_lot_info(chain) == (10, 1.0)
+
+
+def test_option_chain_still_rejects_empty_payload(monkeypatch):
+    import asyncio
+    import pytest
+    from services import kotak_service as ks
+
+    async def fake_call(handle, path, params=None, what=""):
+        return {"stat": "Not_Ok", "emsg": "no data"}
+    monkeypatch.setattr(ks, "_data_call", fake_call)
+    with pytest.raises(ks.KotakError):
+        asyncio.run(ks.option_chain(object(), exchange="mcx_fo", underlying="CRUDEOILM"))
+
+
+def test_chain_futures_both_shapes():
+    from services import kotak_service as ks
+    live = ks.chain_futures(LIVE_FUT_CHAIN)
+    assert [(f["neo"], f["symbol"], f["expiry"], f["ltp"]) for f in live] == \
+        [("mcx_fo|576265", "CRUDEOILM18DEC26FUT", "2026-12-18", 5321.0)]
+    single = ks.chain_futures({**LIVE_FUT_CHAIN, "future_contracts": LIVE_FUT_CHAIN["future_contracts"][0]})
+    assert len(single) == 1
+    old = ks.chain_futures({"fut": [{"inst": {"neoSymbol": "mcx_fo|1", "symbol": "X", "expiryDt": "2026-12-18"}}]})
+    assert old[0]["expiry"] == "2026-12-18" and old[0]["ltp"] == 0.0
+    # no own expiry -> falls back to common_data.expiryDt
+    bare = ks.chain_futures({"common_data": {"expiryDt": "2026-12-18"},
+                             "future_contracts": [{"inst": {"neoSymbol": "mcx_fo|2", "symbol": "Y"}}]})
+    assert bare[0]["expiry"] == "2026-12-18"
+
+
+def test_chain_strikes_live_field_names():
+    from services import kotak_service as ks
+    chain = {"common_data": {"mktLot": "10", "multiplier": "1"},
+             "call": [{"inst": {"neoSymbol": "mcx_fo|111", "symbol": "CRUDEOILM16DEC265300CE",
+                                "optType": "CE", "strkPrc": "5300.00"}, "quote": {"ltp": "98.5"}}],
+             "put": [{"inst": {"neoSymbol": "mcx_fo|112", "symbol": "CRUDEOILM16DEC265300PE",
+                               "optType": "PE", "strkPrc": "5300"}, "quote": {"lp": "77"}}]}
+    s = ks.chain_strikes(chain)
+    assert set(s) == {5300.0}
+    assert s[5300.0]["CE"]["ltp"] == 98.5 and s[5300.0]["PE"]["ltp"] == 77.0
+    assert s[5300.0]["PE"]["token"] == "112"
+
+
+def test_crude_ema_kotak_future_from_live_chain(monkeypatch):
+    import asyncio
+    from services import crude_ema_market_data as cmd, kotak_service as ks
+
+    async def fake_chain(handle, **kw):
+        return LIVE_FUT_CHAIN
+    monkeypatch.setattr(ks, "option_chain", fake_chain)
+    cmd._kotak_cache.clear()
+    out = asyncio.run(cmd.kotak_future(object(), "acc1", "2026-12-18"))
+    assert out["symbol"] == "CRUDEOILM18DEC26FUT" and out["lot_size"] == 10
+
+
+def test_mcx_kotak_futures_from_live_chain(monkeypatch):
+    import asyncio
+    from datetime import date
+    from services import kotak_service as ks, mcx_market_data as mcx
+
+    async def fake_chain(handle, **kw):
+        return LIVE_FUT_CHAIN
+    monkeypatch.setattr(ks, "option_chain", fake_chain)
+    futs = asyncio.run(mcx._kotak_futures(object()))
+    assert futs == {date(2026, 12, 18): ("mcx_fo|576265", "CRUDEOILM18DEC26FUT", 5321.0)}

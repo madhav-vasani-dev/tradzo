@@ -968,9 +968,15 @@ async def option_chain(handle, *, exchange: str, underlying: str, expiry: str | 
         params["count"] = count
     resp = await _data_call(handle, OPTION_CHAIN_PATH, params=params, what="Kotak option chain")
     data = resp.get("data") if isinstance(resp, dict) else None
+    if not isinstance(data, dict) and isinstance(resp, dict) and any(k in resp for k in _CHAIN_KEYS):
+        # The live API (Dec 2026) returns the chain at the top level, with no "data" wrapper.
+        data = resp
     if not isinstance(data, dict):
         raise KotakError(f"Kotak option chain returned no data: {_brief(resp)}", payload=resp)
     return data
+
+
+_CHAIN_KEYS = ("common_data", "call", "put", "fut", "future_contracts")
 
 
 # ── Account utilities ─────────────────────────────────────────────────────────
@@ -1006,6 +1012,45 @@ def _chain_rows(chain: dict, side: str) -> list[dict]:
     return [r for r in rows if isinstance(r, dict)]
 
 
+def _row_inst(row: dict) -> dict:
+    inst = row.get("instrument") or row.get("inst") or {}
+    return inst if isinstance(inst, dict) else {}
+
+
+def _row_ltp(row: dict) -> float:
+    quote = row.get("quote") or row.get("quo") or {}
+    if not isinstance(quote, dict):
+        return 0.0
+    return _num(quote.get("ltp") or quote.get("lp") or quote.get("last_traded_price") or quote.get("ltP"))
+
+
+def chain_futures(chain: dict) -> list[dict]:
+    """Futures in a chain as [{"neo", "symbol", "expiry" (raw), "ltp", "inst"}].
+
+    Accepts both shapes seen from Kotak: `fut: [...]` with `inst.expiryDt`, and the live
+    `future_contracts` (a list, or one object) with `inst.exp`. A contract without its own
+    expiry falls back to `common_data.expiryDt`.
+    """
+    raw = chain.get("fut")
+    if raw is None:
+        raw = chain.get("future_contracts")
+    if isinstance(raw, dict):
+        raw = [raw]
+    common_exp = (chain.get("common_data") or {}).get("expiryDt")
+    out = []
+    for row in raw or []:
+        if not isinstance(row, dict):
+            continue
+        inst = _row_inst(row)
+        neo = str(inst.get("neoSymbol") or "")
+        sym = str(inst.get("symbol") or "")
+        if "|" not in neo or not sym:
+            continue
+        out.append({"neo": neo, "symbol": sym, "ltp": _row_ltp(row), "inst": inst,
+                    "expiry": inst.get("expiryDt") or inst.get("exp") or inst.get("expiry") or common_exp})
+    return out
+
+
 def chain_lot_info(chain: dict) -> tuple[int, float]:
     """(market lot, price multiplier) from an option-chain `common_data` block."""
     common = chain.get("common_data") or {}
@@ -1019,21 +1064,25 @@ def chain_strikes(chain: dict) -> dict[float, dict]:
     out: dict[float, dict] = {}
     for side in ("call", "put"):
         for row in _chain_rows(chain, side):
-            inst = row.get("instrument") or row.get("inst") or {}
+            inst = _row_inst(row)
             neo = str(inst.get("neoSymbol") or "")
             sym = str(inst.get("symbol") or "")
             if "|" not in neo or not sym:
                 continue
             seg, tok = neo.split("|", 1)
-            strike = _num(inst.get("strikePrice"))
-            opt = str(inst.get("optionType") or ("CE" if side == "call" else "PE")).upper()
-            quote = row.get("quote") or {}
+            # Field names differ between Kotak's docs and its live API: accept both.
+            strike = _num(inst.get("strikePrice") or inst.get("strkPrc") or inst.get("strike"))
+            if strike <= 0:
+                continue
+            opt = str(inst.get("optionType") or inst.get("optType") or ("CE" if side == "call" else "PE")).upper()
+            if opt not in ("CE", "PE"):
+                opt = "CE" if side == "call" else "PE"
             out.setdefault(strike, {})[opt] = {
                 "key": make_instrument_key(seg, tok, sym),
                 "segment": seg,
                 "token": tok,
                 "symbol": sym,
-                "ltp": _num(quote.get("ltp")),
+                "ltp": _row_ltp(row),
             }
     return out
 

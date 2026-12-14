@@ -288,14 +288,11 @@ async def kotak_future(handle, account_id: str, expiry: str) -> dict:
     chain = await ks.option_chain(handle, exchange=mcx.KOTAK_SEGMENT, underlying=ce.UNDERLYING,
                                   instrument_type="fut", expiry=expiry)
     lot, mult = ks.chain_lot_info(chain)
-    for f in chain.get("fut") or []:
-        inst = f.get("inst") or f.get("instrument") or {}
-        if mcx._parse_date(inst.get("expiryDt")) != want:
+    for f in ks.chain_futures(chain):
+        inst = f["inst"]
+        if mcx._parse_date(f["expiry"]) != want:
             continue
-        neo = str(inst.get("neoSymbol") or "")
-        sym = str(inst.get("symbol") or "")
-        if "|" not in neo or not sym:
-            continue
+        neo, sym = f["neo"], f["symbol"]
         seg, tok = neo.split("|", 1)
         lot = lot or int(ks._num(inst.get("lotSize") or inst.get("mktLot")) or 0)
         if not chain.get("common_data"):
