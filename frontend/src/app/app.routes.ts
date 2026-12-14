@@ -51,6 +51,16 @@ export const routes: Routes = [
 
   // ── Admin routes (authGuard + adminGuard) ────────────────────────────────
   {
+    path: 'admin/control-center',
+    loadComponent: () => import('./pages/admin/admin-control-center/admin-control-center.component').then(m => m.AdminControlCenterComponent),
+    canActivate: [authGuard, adminGuard]
+  },
+  {
+    path: 'admin/market-data',
+    loadComponent: () => import('./pages/admin/admin-market-data/admin-market-data.component').then(m => m.AdminMarketDataComponent),
+    canActivate: [authGuard, adminGuard]
+  },
+  {
     path: 'admin/users',
     loadComponent: () => import('./pages/admin/admin-users/admin-users.component').then(m => m.AdminUsersComponent),
     canActivate: [authGuard, adminGuard]

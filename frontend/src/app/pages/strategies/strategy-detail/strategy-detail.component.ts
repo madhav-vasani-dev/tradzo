@@ -10,12 +10,13 @@ import { Strategy, UserStrategy } from '../../../models/strategy.model';
 import { StrategyService } from '../../../core/services/strategy.service';
 import { DeployStrategyDialogComponent, DeployConfig } from '../../../shared/components/deploy-strategy-dialog/deploy-strategy-dialog.component';
 import { ConfirmActionDialogComponent } from '../../../shared/components/confirm-action-dialog/confirm-action-dialog.component';
+import { DeploymentActionsComponent } from '../../../shared/components/deployment-actions/deployment-actions.component';
 import { formatMoney as fmtMoney, formatDate as fmtDate, currencySymbol, CurrencyCode } from '../../../core/format';
 
 @Component({
   selector: 'app-strategy-detail',
   standalone: true,
-  imports: [CommonModule, ChartModule, ToastModule, DeployStrategyDialogComponent, ConfirmActionDialogComponent],
+  imports: [CommonModule, ChartModule, ToastModule, DeployStrategyDialogComponent, ConfirmActionDialogComponent, DeploymentActionsComponent],
   templateUrl: './strategy-detail.component.html',
   styleUrl: './strategy-detail.component.scss',
   providers: [MessageService]
@@ -251,59 +252,6 @@ export class StrategyDetailComponent implements OnInit, OnDestroy {
     }
   }
 
-  pauseStrategy() {
-    this.confirmTitle = 'Disable Strategy';
-    this.confirmMsg = 'Are you sure you want to disable this strategy? It will not execute orders for any future days until you enable it again.';
-    this.confirmBtnText = 'Disable';
-    this.confirmRunningText = 'Disabling…';
-    this.actionToExecute = async () => {
-      if (this.deployedUserStrategy) {
-        await this.strategyService.pauseUserStrategy(this.deployedUserStrategy.id);
-      }
-    };
-    this.showConfirm = true;
-  }
-
-  resumeStrategy() {
-    this.confirmTitle = 'Activate Strategy';
-    this.confirmMsg = 'Are you sure you want to activate this strategy? It will start executing orders automatically on future trading days.';
-    this.confirmBtnText = 'Activate';
-    this.confirmRunningText = 'Activating…';
-    this.actionToExecute = async () => {
-      if (this.deployedUserStrategy) {
-        await this.strategyService.resumeUserStrategy(this.deployedUserStrategy.id);
-      }
-    };
-    this.showConfirm = true;
-  }
-
-  stopTodayOnly() {
-    this.confirmTitle = 'Stop Algo for Today';
-    this.confirmMsg = 'Are you sure you want to stop the algorithm for today only? No entry orders will be taken today. It will resume automatically tomorrow.';
-    this.confirmBtnText = 'Stop for Today';
-    this.confirmRunningText = 'Stopping…';
-    this.actionToExecute = async () => {
-      if (this.deployedUserStrategy) {
-        await this.strategyService.disableStrategyForToday(this.deployedUserStrategy.id);
-      }
-    };
-    this.showConfirm = true;
-  }
-
-  squareOffToday() {
-    this.confirmTitle = 'Square Off & Stop Today';
-    this.confirmMsg = 'Are you sure you want to square off all running positions immediately and stop execution for today?';
-    this.confirmBtnText = 'Square Off & Stop';
-    this.confirmRunningText = 'Squaring off…';
-    this.actionToExecute = async () => {
-      if (this.deployedUserStrategy) {
-        await this.strategyService.squareOffUserStrategy(this.deployedUserStrategy.id);
-      }
-    };
-    this.showConfirm = true;
-  }
-
-
   onActionSucceeded() {
     this.actionToExecute = null;
     this.messageService.add({
@@ -329,9 +277,9 @@ export class StrategyDetailComponent implements OnInit, OnDestroy {
       ready: 'Ready for Entry',
       trade_active: 'Trade Active',
       trade_closed: 'Trade Closed',
-      paused: 'Paused',
-      disabled_today: 'Stopped for Today',
-      stopped: 'Stopped'
+      paused: 'Off',
+      disabled_today: 'Skipped Today',
+      stopped: 'Removed'
     };
     return labels[status] || status.toUpperCase();
   }

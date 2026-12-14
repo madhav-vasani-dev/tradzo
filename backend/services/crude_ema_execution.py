@@ -96,7 +96,8 @@ def _deployments() -> list[dict]:
     out, seen = [], set()
     for status in ELIGIBLE_STATUSES:
         for d in firebase_service.list_deployments_by_status(status):
-            if d.get("strategyCode") == CODE and not d.get("pausedByAdmin") and d["id"] not in seen:
+            if (d.get("strategyCode") == CODE and not d.get("pausedByAdmin") and d["id"] not in seen
+                    and not firebase_service.entries_blocked_today(d)):
                 seen.add(d["id"])
                 out.append(d)
     return out

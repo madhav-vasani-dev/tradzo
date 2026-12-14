@@ -1,0 +1,186 @@
+<div class="cc-page">
+  <div class="cc-head">
+    <div>
+      <div class="cc-eyebrow">Admin</div>
+      <h1 class="cc-title">Control Center</h1>
+      <div class="cc-sub">
+        @if (data) { {{ data.now | date:'EEE d MMM y · HH:mm' }} IST } @else { Loading… }
+        @if (data?.globalPaper) { · <span class="cc-warn">Global mode: Simulation</span> }
+      </div>
+    </div>
+    <div class="cc-pills">
+      <span class="cc-pill">
+        <span class="cc-dot" [class.ok]="data?.marketData?.usable" [class.err]="data && !data.marketData.usable"></span>
+        Market data: <b>{{ activeSourceName }}</b>
+        <a routerLink="/admin/market-data" class="cc-small" style="color:#00C2E8">Manage</a>
+      </span>
+      <span class="cc-pill">
+        <span class="cc-dot" [class.ok]="data?.schedule?.running" [class.err]="data && !data.schedule.running"></span>
+        Scheduler: <b>{{ data?.schedule?.running ? 'running' : 'not running' }}</b>
+      </span>
+      <button type="button" class="cc-btn" [disabled]="loading" (click)="load()">{{ loading ? 'Loading…' : 'Refresh' }}</button>
+    </div>
+  </div>
+
+  @if (error) { <div class="cc-error-banner" role="alert">{{ error }}</div> }
+
+  @if (data) {
+    <!-- Needs attention -->
+    @if (data.issues.length) {
+      <section class="cc-issues">
+        <div class="cc-card-head"><h2 class="cc-issues-title">Needs attention · {{ data.issues.length }}</h2>
+          <span class="cc-note">Includes errors that aren't tied to any user</span></div>
+        <div class="cc-issue-grid">
+          @for (i of data.issues; track $index) {
+            <div class="cc-issue">
+              <div class="cc-issue-scope" [class.cc-err]="i.level === 'error'" [class.cc-warn]="i.level === 'warning'" [class.cc-info]="i.level === 'info'">{{ i.scope }}</div>
+              <div class="cc-issue-title">{{ i.title }}</div>
+              @if (i.detail) { <div class="cc-note">{{ i.detail }}</div> }
+              <button type="button" class="cc-link cc-small" (click)="openIssue(i)">
+                {{ i.link === 'user' ? 'Open user' : i.link === 'market-data' ? 'Open market data' : 'View system events' }}
+              </button>
+            </div>
+          }
+        </div>
+      </section>
+    } @else {
+      <section class="cc-card"><div class="cc-ok">✓ Nothing needs attention right now.</div></section>
+    }
+
+    <!-- KPIs -->
+    <div class="cc-kpis">
+      <div class="cc-kpi"><div class="cc-kpi-label">Users</div><div class="cc-kpi-val">{{ data.kpis.users }}</div>
+        <div class="cc-note"><span class="cc-info">{{ data.kpis.liveUsers }} Live</span> · {{ data.kpis.users - data.kpis.liveUsers }} Simulation</div></div>
+      <div class="cc-kpi"><div class="cc-kpi-label">Broker accounts</div><div class="cc-kpi-val">{{ data.kpis.accounts }}</div>
+        <div class="cc-note">{{ data.kpis.accountsReady }} ready · <span [class.cc-warn]="data.kpis.accounts - data.kpis.accountsReady">{{ data.kpis.accounts - data.kpis.accountsReady }} need attention</span></div></div>
+      <div class="cc-kpi"><div class="cc-kpi-label">Deployments</div><div class="cc-kpi-val">{{ data.kpis.deployments }}</div>
+        <div class="cc-note">{{ data.kpis.deploymentsOn }} on · {{ data.kpis.deploymentsPaused }} off · {{ data.kpis.deploymentsLocked }} locked</div></div>
+      <div class="cc-kpi"><div class="cc-kpi-label">Orders today</div><div class="cc-kpi-val">{{ data.kpis.ordersPlaced }}</div>
+        <div class="cc-note"><span [class.cc-err]="data.kpis.ordersFailed">{{ data.kpis.ordersFailed }} failed</span> · {{ data.kpis.entriesSkipped }} skipped</div></div>
+      <div class="cc-kpi"><div class="cc-kpi-label">Open positions</div><div class="cc-kpi-val">{{ data.kpis.openPositions }}</div>
+        <div class="cc-note">{{ data.kpis.openLive }} live · {{ data.kpis.openPositions - data.kpis.openLive }} paper</div></div>
+      <div class="cc-kpi"><div class="cc-kpi-label">P&amp;L today (live)</div>
+        <div class="cc-kpi-val" [class.cc-ok]="data.kpis.pnlLive > 0" [class.cc-err]="data.kpis.pnlLive < 0">{{ money(data.kpis.pnlLive) }}</div>
+        <div class="cc-note">Paper: {{ money(data.kpis.pnlPaper) }}</div></div>
+    </div>
+
+    <!-- Schedule -->
+    <section class="cc-card">
+      <div class="cc-card-head"><h2>Today's schedule</h2><span class="cc-note">Last result of each job since the backend started</span></div>
+      <div class="cc-schedule">
+        @for (j of schedule; track j.id) {
+          <div class="cc-job" [class]="'cc-job ' + j.state" [title]="j.last?.error || j.last?.summary || ''">
+            <div class="cc-note">{{ j.state === 'upcoming' ? 'next ' + time(j.next) : time(j.last?.at) }}</div>
+            <div class="cc-job-name">{{ j.label }}</div>
+            <div class="cc-small" [class.cc-ok]="j.state === 'ok'" [class.cc-err]="j.state === 'error' || j.state === 'missed'" [class.cc-muted]="j.state === 'upcoming'">
+              {{ j.state === 'ok' ? (j.last?.summary || 'done') : j.state === 'error' ? 'failed' : j.state === 'missed' ? 'missed' : 'upcoming' }}
+            </div>
+          </div>
+        } @empty { <div class="cc-empty">The scheduler is not running in this backend.</div> }
+      </div>
+    </section>
+
+    <!-- Users -->
+    <section class="cc-card">
+      <div class="cc-card-head">
+        <h2>Users</h2>
+        <div class="cc-pills">
+          <label class="cc-note" style="display:flex;gap:6px;align-items:center">Search
+            <input class="cc-input" type="search" placeholder="Name or email" [(ngModel)]="userSearch"></label>
+          <button type="button" class="cc-btn" [class.active]="userMode === 'all'" (click)="userMode = 'all'">All</button>
+          <button type="button" class="cc-btn" [class.active]="userMode === 'live'" (click)="userMode = 'live'">Live</button>
+          <button type="button" class="cc-btn" [class.active]="userMode === 'sim'" (click)="userMode = 'sim'">Simulation</button>
+          <button type="button" class="cc-btn" [class.active]="problemsOnly" (click)="problemsOnly = !problemsOnly">Has problems</button>
+        </div>
+      </div>
+      <div class="cc-table-wrap">
+        <table class="cc-table" style="min-width: 1000px">
+          <thead><tr><th scope="col" style="width:22%">User</th><th scope="col" style="width:9%">Mode</th><th scope="col" style="width:25%">Broker accounts</th>
+            <th scope="col" style="width:22%">Deployments</th><th scope="col" style="width:10%">P&amp;L today</th><th scope="col" style="width:7%">Last activity</th><th scope="col" style="width:5%"><span class="sr-only">Open</span></th></tr></thead>
+          <tbody>
+            @for (u of users; track u.id) {
+              <tr>
+                <td><div style="font-weight:600">{{ u.username || '—' }} @if (u.isAdmin) { <span class="cc-tag muted">admin</span> }</div>
+                  <div class="cc-note">{{ u.email }}</div></td>
+                <td><span class="cc-tag" [class.live]="u.live" [class.sim]="!u.live">{{ u.live ? 'LIVE' : 'SIM' }}</span></td>
+                <td>
+                  @for (a of u.accounts; track a.id) {
+                    <div class="cc-small"><span class="cc-dot" [class.ok]="a.state === 'ready'" [class.warn]="a.state === 'expired'" [class.err]="a.state === 'login_failed' || a.state === 'disconnected'"></span>
+                      {{ a.broker | titlecase }} @if (a.reason) { · <span class="cc-muted">{{ a.reason }}</span> }</div>
+                  } @empty { <span class="cc-muted cc-small">None</span> }
+                </td>
+                <td>
+                  @for (d of u.deployments; track d.id) {
+                    <div class="cc-small">{{ d.strategyName }} · <span [class.cc-err]="d.locked" class="cc-muted">{{ d.locked ? 'locked' : d.status }}</span></div>
+                  } @empty { <span class="cc-muted cc-small">None</span> }
+                </td>
+                <td [class.cc-ok]="u.pnlToday > 0" [class.cc-err]="u.pnlToday < 0" [class.cc-muted]="!u.pnlToday">{{ money(u.pnlToday) }}</td>
+                <td class="cc-muted">{{ dayTime(u.lastActivityAt) }}</td>
+                <td><button type="button" class="cc-link" (click)="openUser(u.id)">Open</button></td>
+              </tr>
+            } @empty { <tr><td colspan="7" class="cc-empty">No users match.</td></tr> }
+          </tbody>
+        </table>
+      </div>
+      <div class="cc-note">Showing {{ users.length }} of {{ data.users.length }} · problems first</div>
+    </section>
+
+    <!-- Deployments -->
+    <section class="cc-card">
+      <div class="cc-card-head">
+        <h2>All deployments</h2>
+        <div class="cc-pills">
+          <select class="cc-select" [(ngModel)]="depStrategy" aria-label="Strategy"><option value="all">Strategy: All</option>
+            @for (s of strategies; track s) { <option [value]="s">{{ s }}</option> }</select>
+          <select class="cc-select" [(ngModel)]="depStatus" aria-label="Status"><option value="all">Status: All</option>
+            <option value="enabled">On</option><option value="ready">Ready</option><option value="trade_active">In trade</option>
+            <option value="trade_closed">Done today</option><option value="disabled_today">Skipped today</option>
+            <option value="paused">Off</option><option value="locked">Locked</option></select>
+          <select class="cc-select" [(ngModel)]="depBroker" aria-label="Broker"><option value="all">Broker: All</option>
+            @for (b of brokers; track b) { <option [value]="b">{{ b | titlecase }}</option> }</select>
+        </div>
+      </div>
+      <div class="cc-table-wrap">
+        <table class="cc-table" style="min-width: 1250px">
+          <thead><tr><th scope="col" style="width:11%">User</th><th scope="col" style="width:12%">Strategy</th><th scope="col" style="width:14%">Broker account</th>
+            <th scope="col" style="width:11%">Status</th><th scope="col" style="width:12%">Size</th><th scope="col" style="width:14%">Pre-check today</th>
+            <th scope="col" style="width:7%">Today</th><th scope="col" style="width:19%">Actions</th></tr></thead>
+          <tbody>
+            @for (d of deployments; track d.id) {
+              <tr>
+                <td><button type="button" class="cc-link" style="text-decoration:none;color:#E2E8F0;font-weight:600" (click)="openUser(d.userId)">{{ userName(d.userId) }}</button></td>
+                <td>{{ d.strategyName }}</td>
+                <td class="cc-small"><span class="cc-dot" [class.ok]="d.account.state === 'ready'" [class.warn]="d.account.state === 'expired'" [class.err]="d.account.state !== 'ready' && d.account.state !== 'expired'"></span>
+                  {{ d.brokerName | titlecase }} · {{ d.account.label || '—' }}
+                  @if (d.account.reason) { <div class="cc-muted">{{ d.account.reason }}</div> }</td>
+                <td class="cc-small" [class]="statusClass(d)">{{ statusLabel(d) }}
+                  @if (d.state.locked && d.lockedReason) { <div class="cc-muted">{{ d.lockedReason }}</div> }</td>
+                <td class="cc-small" [class.cc-warn]="d.noStocksSelected">{{ sizeLabel(d) }}</td>
+                <td class="cc-small" [class]="d.precheck ? severityClass(d.precheck.severity) : 'cc-muted'" [title]="d.precheck?.message || ''">
+                  {{ d.precheck ? time(d.precheck.createdAt) + ' · ' + (d.precheck.type === 'token_invalid' ? 'problem' : 'ready') : '—' }}</td>
+                <td class="cc-small">{{ d.tradesToday }} · <span [class.cc-ok]="d.pnlToday > 0" [class.cc-err]="d.pnlToday < 0">{{ money(d.pnlToday) }}</span></td>
+                <td><app-deployment-actions [deployment]="asDeployment(d)" [state]="d.state" [admin]="true" layout="row" [hideNotes]="true"
+                      (changed)="onActionDone()" (failed)="onActionFailed($event)"></app-deployment-actions></td>
+              </tr>
+            } @empty { <tr><td colspan="8" class="cc-empty">No deployments match.</td></tr> }
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- System events -->
+    <section class="cc-card" id="cc-events">
+      <div class="cc-card-head"><h2>System events</h2><span class="cc-note">Today's log entries with no user attached</span></div>
+      <div class="cc-table-wrap">
+        <table class="cc-table" style="min-width: 800px">
+          <thead><tr><th scope="col" style="width:10%">Time</th><th scope="col" style="width:16%">Type</th><th scope="col" style="width:74%">Message</th></tr></thead>
+          <tbody>
+            @for (e of data.events; track e.id) {
+              <tr><td class="cc-muted">{{ time(e.createdAt) }}</td><td [class]="severityClass(e.severity)">{{ e.type }}</td><td>{{ e.message }}</td></tr>
+            } @empty { <tr><td colspan="3" class="cc-empty">No system events today.</td></tr> }
+          </tbody>
+        </table>
+      </div>
+    </section>
+  }
+</div>

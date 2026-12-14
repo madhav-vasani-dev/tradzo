@@ -1,0 +1,130 @@
+<div class="cc-page">
+  <div><a routerLink="/admin/control-center" class="cc-small" style="color:#00C2E8">← Control Center</a></div>
+  <div class="cc-head">
+    <div>
+      <h1 class="cc-title">Market data sources</h1>
+      <div class="cc-sub" style="max-width:760px">One feed powers prices, candles and signals for the whole app, so every user gets the same signal.
+        Tradzo uses the first healthy source from the top and switches to the next one automatically if it fails.</div>
+    </div>
+    <div class="cc-pills">
+      <button type="button" class="cc-btn primary" (click)="openAddToken()">Add Analytics token</button>
+      <button type="button" class="cc-btn" [disabled]="!availableAccounts.length" (click)="openAddAccount()">Use an Upstox account</button>
+      <button type="button" class="cc-btn" [disabled]="checking" (click)="checkNow()">{{ checking ? 'Checking…' : 'Check all now' }}</button>
+    </div>
+  </div>
+
+  @if (error) { <div class="cc-error-banner" role="alert">{{ error }}</div> }
+  @if (loading && !data) { <div class="cc-empty">Loading…</div> }
+
+  @if (data) {
+    <div class="md-stats">
+      <div class="cc-card" [class.md-ok]="data.usable" [class.md-bad]="!data.usable">
+        <div class="cc-note">Serving now</div>
+        <div class="md-big">{{ active?.name || (data.usable ? 'Any connected Upstox account' : 'Nothing working') }}</div>
+        <div class="cc-small" [class.cc-ok]="data.usable" [class.cc-err]="!data.usable">
+          @if (active?.lastOkAt) { Healthy · last check {{ when(active!.lastOkAt) }}@if (active?.lastLatencyMs) { · {{ active!.lastLatencyMs }} ms } }
+          @else if (data.usable) { Fallback in use — add a source so prices don't depend on a daily login }
+          @else { Strategies skip their checks until a source works }
+        </div>
+      </div>
+      <div class="cc-card">
+        <div class="cc-note">Sources</div>
+        <div class="md-big">{{ data.sources.length }}</div>
+        <div class="cc-small cc-muted">Each switch is logged as a system event</div>
+      </div>
+      <div class="cc-card">
+        <div class="cc-note">Next expiry</div>
+        <div class="md-big">{{ nextExpiry ? date(nextExpiry.expiresAt) : '—' }}</div>
+        <div class="cc-small cc-muted">{{ nextExpiry?.name || 'Warning 14 days before a token expires' }}</div>
+      </div>
+    </div>
+
+    <section class="cc-card">
+      <div class="cc-card-head"><h2>Priority order</h2><span class="cc-note">The top healthy source is used</span></div>
+      <div class="cc-table-wrap">
+        <table class="cc-table" style="min-width: 1050px">
+          <thead><tr><th scope="col" style="width:9%">Order</th><th scope="col" style="width:22%">Source</th><th scope="col" style="width:14%">Type</th>
+            <th scope="col" style="width:16%">Status</th><th scope="col" style="width:12%">Expires</th><th scope="col" style="width:12%">Last check</th><th scope="col" style="width:15%">Actions</th></tr></thead>
+          <tbody>
+            @for (s of data.sources; track s.id; let i = $index) {
+              <tr>
+                <td>
+                  <div class="md-order">
+                    <span class="md-num" [class.cc-info]="s.id === data.activeSourceId">{{ i + 1 }}</span>
+                    <button type="button" class="md-arrow" [disabled]="busy || i === 0" (click)="move(i, -1)" aria-label="Move up"><i class="pi pi-arrow-up"></i></button>
+                    <button type="button" class="md-arrow" [disabled]="busy || i === data.sources.length - 1" (click)="move(i, 1)" aria-label="Move down"><i class="pi pi-arrow-down"></i></button>
+                  </div>
+                </td>
+                <td><div style="font-weight:600">{{ s.name }}</div>@if (s.tokenTail) { <div class="cc-note">token …{{ s.tokenTail }}</div> }</td>
+                <td class="cc-small">{{ s.type === 'analytics_token' ? 'Analytics token (1 yr)' : 'Upstox account (daily login)' }}</td>
+                <td class="cc-small"><span [class]="statusOf(s).cls">● {{ statusOf(s).text }}</span>
+                  @if (s.lastError && statusOf(s).text === 'Failing') { <div class="cc-muted">{{ s.lastError }}</div> }</td>
+                <td class="cc-small">{{ s.type === 'analytics_token' ? date(s.expiresAt) : 'Daily, ~03:30' }}</td>
+                <td class="cc-small cc-muted">{{ when(s.lastCheckAt) }}</td>
+                <td>
+                  <div class="cc-pills">
+                    @if (i > 0) { <button type="button" class="cc-btn" [disabled]="busy" (click)="makePrimary(i)">Make primary</button> }
+                    @if (s.type === 'analytics_token') { <button type="button" class="cc-btn" [disabled]="busy" (click)="openReplace(s)">Replace token</button> }
+                    <button type="button" class="cc-btn" [disabled]="busy" (click)="toggle(s)">{{ s.enabled ? 'Turn off' : 'Turn on' }}</button>
+                    <button type="button" class="cc-btn danger" [disabled]="busy" (click)="remove(s)">Remove</button>
+                  </div>
+                </td>
+              </tr>
+            } @empty {
+              <tr><td colspan="7" class="cc-empty">No sources yet. Add an Upstox Analytics token: it's free, read-only and lasts a year
+                (Upstox Developer Apps → Analytics tab → Generate Token).</td></tr>
+            }
+          </tbody>
+        </table>
+      </div>
+      <div class="cc-note">Tokens are encrypted on the server like broker keys. This page only ever sees the name, type, status, expiry and last 4 characters.</div>
+    </section>
+
+    <div class="md-two">
+      <section class="cc-card">
+        <h2 class="md-h2">Last-resort fallback</h2>
+        <label class="md-check">
+          <input type="checkbox" [checked]="data.settings.allowUserFallback" [disabled]="busy" (change)="setFallback($any($event.target).checked)">
+          If no source above works, use any connected Upstox account (including users' accounts)
+        </label>
+        <div class="cc-note">This was the only behaviour before sources existed. Turn it off once you have reliable sources, so prices never come from a user's account.</div>
+      </section>
+      <section class="cc-card">
+        <h2 class="md-h2">What runs on this feed</h2>
+        <div class="cc-small" style="line-height:1.6">VWAP Intraday 1-minute candles and VWAP · Nifty spot, expiry and option chain · Crude 12.26 15-minute candles ·
+          Crude Oil Mini MCX prices · live prices for open positions</div>
+        <div class="cc-note">Checks: every source at 09:05 (error if none works, warning 14 days before expiry), then every 2 minutes 09:00–23:58 on weekdays.</div>
+      </section>
+    </div>
+  }
+</div>
+
+<p-dialog [(visible)]="showToken" [modal]="true" [header]="tokenMode === 'add' ? 'Add Analytics token' : 'Replace token · ' + (tokenSource?.name || '')"
+          [closable]="!busy" [style]="{ width: '520px', maxWidth: '95vw' }" styleClass="custom-confirm-dialog">
+  <p class="md-text">Upstox Developer Apps → <b>Analytics</b> tab → Generate Token, then copy the whole token. Generating a new token there revokes the old one.</p>
+  @if (tokenMode === 'add') {
+    <label class="md-field"><span>Name</span><input class="cc-input" type="text" [(ngModel)]="tokenName" placeholder="e.g. Admin · Analytics token" maxlength="80"></label>
+  }
+  <label class="md-field"><span>Token</span><textarea class="cc-input" rows="4" [(ngModel)]="tokenValue" autocomplete="off" spellcheck="false"></textarea></label>
+  <label class="md-field"><span>Expires on (optional — defaults to one year from today)</span><input class="cc-input" type="date" [(ngModel)]="tokenExpiry"></label>
+  @if (dialogError) { <div class="cc-err cc-small">{{ dialogError }}</div> }
+  <div class="md-actions">
+    <button type="button" class="cc-btn" [disabled]="busy" (click)="showToken = false">Cancel</button>
+    <button type="button" class="cc-btn primary" [disabled]="busy" (click)="saveToken()">{{ busy ? 'Saving…' : 'Save and test' }}</button>
+  </div>
+</p-dialog>
+
+<p-dialog [(visible)]="showAccount" [modal]="true" header="Use an Upstox account" [closable]="!busy"
+          [style]="{ width: '480px', maxWidth: '95vw' }" styleClass="custom-confirm-dialog">
+  <p class="md-text">The account's daily login token is used while it's valid. Useful as a backup to an Analytics token.</p>
+  <label class="md-field"><span>Account</span>
+    <select class="cc-select" [(ngModel)]="accountId">
+      @for (a of availableAccounts; track a.id) { <option [value]="a.id">{{ a.label }} — {{ a.state === 'ready' ? 'connected' : a.reason }}</option> }
+    </select></label>
+  <label class="md-field"><span>Name (optional)</span><input class="cc-input" type="text" [(ngModel)]="accountName" maxlength="80"></label>
+  @if (dialogError) { <div class="cc-err cc-small">{{ dialogError }}</div> }
+  <div class="md-actions">
+    <button type="button" class="cc-btn" [disabled]="busy" (click)="showAccount = false">Cancel</button>
+    <button type="button" class="cc-btn primary" [disabled]="busy" (click)="saveAccount()">{{ busy ? 'Adding…' : 'Add and test' }}</button>
+  </div>
+</p-dialog>

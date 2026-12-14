@@ -15,6 +15,7 @@ import { Observable } from 'rxjs';
 import { map } from 'rxjs/operators';
 import { Auth } from '@angular/fire/auth';
 import { TradzoUser } from '../../models/user.model';
+import { AdminOverview, AdminUserDetail, MarketDataAdmin, MarketDataSource } from '../../models/admin.model';
 
 @Injectable({ providedIn: 'root' })
 export class AdminService {
@@ -67,24 +68,54 @@ export class AdminService {
     await updateDoc(ref, { isAdmin, updatedAt: serverTimestamp() });
   }
 
-  // ── Strategy management (admin overrides visible strategies) ─────────────
+  // ── Control Center (backend) ─────────────────────────────────────────────
+  // Deployment pause/resume moved to StrategyService.deploymentAction ('lock' / 'unlock'),
+  // which the backend checks and logs; the browser no longer writes deployment status.
 
-  async pauseUserStrategyByAdmin(userStrategyId: string): Promise<void> {
-    const ref = doc(this.firestore, `userStrategies/${userStrategyId}`);
-    await updateDoc(ref, {
-      status: 'paused',
-      pausedByAdmin: true,
-      pausedAt: serverTimestamp()
+  private async backend<T = any>(path: string, method = 'GET', body?: unknown): Promise<T> {
+    const { BACKEND_BASE_URL } = await import('../config');
+    const token = await this.auth.currentUser?.getIdToken();
+    const response = await fetch(`${BACKEND_BASE_URL}${path}`, {
+      method,
+      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+      body: body === undefined ? undefined : JSON.stringify(body),
     });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const d = data?.detail;
+      throw new Error(typeof d === 'string' ? d : (d ? JSON.stringify(d) : `Request failed (${response.status}).`));
+    }
+    return data as T;
   }
 
-  async resumeUserStrategyByAdmin(userStrategyId: string): Promise<void> {
-    const ref = doc(this.firestore, `userStrategies/${userStrategyId}`);
-    await updateDoc(ref, {
-      status: 'enabled',
-      pausedByAdmin: false,
-      pausedAt: null
-    });
+  getOverview(): Promise<AdminOverview> { return this.backend('/admin/overview'); }
+  getUserDetail(uid: string): Promise<AdminUserDetail> { return this.backend(`/admin/users/${uid}`); }
+  setUserMode(uid: string, live: boolean): Promise<{ live: boolean }> {
+    return this.backend(`/admin/users/${uid}/mode`, 'POST', { live });
+  }
+
+  getMarketData(): Promise<MarketDataAdmin> { return this.backend('/admin/market-data'); }
+  addAnalyticsToken(name: string, token: string, expiresAt?: string): Promise<MarketDataSource> {
+    return this.backend('/admin/market-data/sources/analytics-token', 'POST', { name, token, expiresAt: expiresAt || null });
+  }
+  addUpstoxAccountSource(brokerAccountId: string, name: string): Promise<MarketDataSource> {
+    return this.backend('/admin/market-data/sources/upstox-account', 'POST', { brokerAccountId, name });
+  }
+  replaceSourceToken(id: string, token: string, expiresAt?: string): Promise<MarketDataSource> {
+    return this.backend(`/admin/market-data/sources/${id}/token`, 'POST', { token, expiresAt: expiresAt || null });
+  }
+  updateSource(id: string, data: { name?: string; enabled?: boolean }): Promise<MarketDataSource> {
+    return this.backend(`/admin/market-data/sources/${id}`, 'PATCH', data);
+  }
+  removeSource(id: string): Promise<unknown> { return this.backend(`/admin/market-data/sources/${id}`, 'DELETE'); }
+  reorderSources(ids: string[]): Promise<MarketDataSource[]> {
+    return this.backend('/admin/market-data/order', 'POST', { ids });
+  }
+  checkSources(): Promise<{ activeSourceId: string | null; usable: boolean; sources: MarketDataSource[] }> {
+    return this.backend('/admin/market-data/check', 'POST', {});
+  }
+  setMarketDataSettings(allowUserFallback: boolean): Promise<{ allowUserFallback: boolean }> {
+    return this.backend('/admin/market-data/settings', 'PUT', { allowUserFallback });
   }
 
   // ── Activity Logs & Trading Mode (Phase 2 updates) ───────────────────────

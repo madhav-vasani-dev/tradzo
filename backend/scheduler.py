@@ -37,6 +37,10 @@ Crude 12.26 — CRUDEOILM futures, 12/26 EMA cross on 15-minute candles (Mon–F
   exit +30s, +3m      crude_ema_time_exit (retry) — backups, both seasons
   exit +5m            crude_ema_eod
 
+Market data sources (Mon–Fri):
+  09:05     market_data_pre_market — test every source, log an error if none works, warn on expiry
+  every 2 min 09:00–23:58  market_data_health — re-test sources; the getter skips failing ones
+
 Kotak Neo (Mon–Fri):
   08:45     kotak_daily_login     — fresh TOTP + MPIN session for every connected account
 
@@ -56,7 +60,8 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 
 from config import IST, settings
-from services import crude_ema_execution, crude_execution, execution_service, kotak_service, vwap_execution
+from services import (crude_ema_execution, crude_execution, execution_service, kotak_service,
+                      market_data_sources, vwap_execution)
 
 log = logging.getLogger("tradzo.scheduler")
 
@@ -88,7 +93,8 @@ def _hm(value: str) -> tuple[int, int]:
 def _run_async(coro_fn):
     """Wrap an async coroutine so APScheduler can schedule it as a sync callable."""
     def _job():
-        asyncio.run(coro_fn())
+        return asyncio.run(coro_fn())
+    _job.__name__ = getattr(coro_fn, "__name__", "job")
     return _job
 
 
@@ -113,6 +119,22 @@ def start_scheduler() -> AsyncIOScheduler | None:
         CronTrigger(day_of_week=_WEEKDAYS, hour=8, minute=0, timezone=IST),
         id="reset_daily_statuses",
         replace_existing=True,
+    )
+
+    # ── Market data sources: morning check, then a health check every 2 min ─
+    _scheduler.add_job(
+        _run_async(market_data_sources.pre_market_check),
+        CronTrigger(day_of_week=_WEEKDAYS, hour=9, minute=5, timezone=IST),
+        id="market_data_pre_market",
+        replace_existing=True,
+        misfire_grace_time=120,
+    )
+    _scheduler.add_job(
+        _run_async(market_data_sources.check_all),
+        CronTrigger(day_of_week=_WEEKDAYS, hour="9-23", minute="*/2", second=30, timezone=IST),
+        id="market_data_health",
+        replace_existing=True,
+        max_instances=1,
     )
 
     # ── 11:55 — Pre-entry token validation + set status="ready" ───────────
@@ -332,9 +354,48 @@ def start_scheduler() -> AsyncIOScheduler | None:
             replace_existing=True,
         )
 
+    from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_EXECUTED, EVENT_JOB_MISSED
+    _scheduler.add_listener(_record_job_event, EVENT_JOB_EXECUTED | EVENT_JOB_ERROR | EVENT_JOB_MISSED)
     _scheduler.start()
     log.info("Scheduler started (IST) with %d jobs.", len(_scheduler.get_jobs()))
     return _scheduler
+
+
+# ── Job results, for the admin Control Center ────────────────────────────────
+
+_job_results: dict[str, dict] = {}
+
+
+def _short(value) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, dict):
+        keep = {k: v for k, v in value.items() if isinstance(v, (int, float, str, bool)) and k not in ("basis", "tokens")}
+        return ", ".join(f"{k}={v}" for k, v in list(keep.items())[:6]) or None
+    return str(value)[:160]
+
+
+def _record_job_event(event) -> None:
+    from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_MISSED
+    _job_results[event.job_id] = {
+        "at": datetime.now(IST).isoformat(),
+        "ok": event.code not in (EVENT_JOB_ERROR, EVENT_JOB_MISSED),
+        "missed": event.code == EVENT_JOB_MISSED,
+        "error": str(getattr(event, "exception", None) or "")[:200] or None,
+        "summary": _short(getattr(event, "retval", None)),
+    }
+
+
+def job_status() -> dict:
+    """Every scheduled job with its next run and its last result in this process."""
+    if _scheduler is None:
+        return {"running": False, "jobs": []}
+    jobs = []
+    for j in _scheduler.get_jobs():
+        nxt = j.next_run_time.astimezone(IST).isoformat() if j.next_run_time else None
+        jobs.append({"id": j.id, "next": nxt, "last": _job_results.get(j.id)})
+    jobs.sort(key=lambda j: j["next"] or "9999")
+    return {"running": bool(_scheduler.running), "jobs": jobs}
 
 
 def shutdown_scheduler() -> None:

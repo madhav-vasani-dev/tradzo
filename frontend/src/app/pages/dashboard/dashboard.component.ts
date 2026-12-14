@@ -2,6 +2,7 @@ import { Component, OnInit, OnDestroy, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ConfirmActionDialogComponent } from '../../shared/components/confirm-action-dialog/confirm-action-dialog.component';
+import { DeploymentActionsComponent } from '../../shared/components/deployment-actions/deployment-actions.component';
 import { Auth, user } from '@angular/fire/auth';
 import { Subscription } from 'rxjs';
 import { StrategyService } from '../../core/services/strategy.service';
@@ -13,7 +14,7 @@ import { TradzoUser } from '../../models/user.model';
 @Component({
   selector: 'app-dashboard',
   standalone: true,
-  imports: [CommonModule, FormsModule, ConfirmActionDialogComponent],
+  imports: [CommonModule, FormsModule, ConfirmActionDialogComponent, DeploymentActionsComponent],
   templateUrl: './dashboard.component.html',
   styleUrl: './dashboard.component.scss'
 })
@@ -131,35 +132,17 @@ export class DashboardComponent implements OnInit, OnDestroy {
 
   // ── Strategy Actions ───────────────────────────────────────────────────────
 
-  pauseStrategy(id: string) {
-    this.confirmTitle = 'Disable Strategy';
-    this.confirmMsg = 'Are you sure you want to disable this strategy? It will not execute orders for any future days until you enable it again.';
-    this.confirmBtnText = 'Disable';
-    this.confirmRunningText = 'Disabling…';
-    this.actionToExecute = async () => {
-      await this.strategyService.pauseUserStrategy(id);
-    };
-    this.showConfirm = true;
-  }
-
-  resumeStrategy(id: string) {
-    this.confirmTitle = 'Enable Strategy';
-    this.confirmMsg = 'Are you sure you want to enable this strategy? It will start executing orders automatically on future trading days.';
-    this.confirmBtnText = 'Enable';
-    this.confirmRunningText = 'Enabling…';
-    this.actionToExecute = async () => {
-      await this.strategyService.resumeUserStrategy(id);
-    };
-    this.showConfirm = true;
-  }
-
+  /** Last failed action, shown above the strategy list (cleared by the next success). */
+  actionError = '';
 
   onActionSucceeded() {
     this.actionToExecute = null;
+    this.actionError = '';
   }
 
   onActionFailed(err: Error) {
     this.actionToExecute = null;
+    this.actionError = err?.message || 'The action failed.';
     console.error('Failed to execute action:', err);
   }
 
@@ -172,8 +155,9 @@ export class DashboardComponent implements OnInit, OnDestroy {
       ready: 'Ready for Entry',
       trade_active: 'Trade Active',
       trade_closed: 'Trade Closed',
-      paused: 'Paused',
-      stopped: 'Stopped'
+      paused: 'Off',
+      disabled_today: 'Skipped Today',
+      stopped: 'Removed'
     };
     return labels[status] || status.toUpperCase();
   }

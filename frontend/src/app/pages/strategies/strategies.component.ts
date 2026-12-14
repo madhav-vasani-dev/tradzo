@@ -186,30 +186,37 @@ export class StrategiesComponent implements OnInit, OnDestroy {
     const action = event.action;
 
     if (action === 'disable') {
-      this.confirmTitle = 'Disable Strategy';
+      this.confirmTitle = 'Turn Off Strategy';
       this.confirmMsg = `Are you sure you want to disable ${strategy.name}? It will not execute orders for any future days until you enable it again.`;
-      this.confirmBtnText = 'Disable';
+      this.confirmBtnText = 'Turn off';
       this.confirmRunningText = 'Disabling…';
       this.actionToExecute = async () => {
         const found = this.userDeployments.find(us => us.strategyId === strategy.id && us.status !== 'stopped');
         if (found) {
-          await this.strategyService.pauseUserStrategy(found.id);
+          // With positions open, "turn off" keeps them until their normal exit and turns the
+          // strategy off at the next reset (the strategy page also offers "exit now").
+          const st = await this.strategyService.getDeploymentState(found.id);
+          await this.strategyService.deploymentAction(found.id, 'turn_off',
+            st.openPositions > 0 ? { openPositions: 'after_today' } : undefined);
           this.messageService.add({
             severity: 'success',
-            summary: 'Strategy Disabled',
-            detail: `${strategy.name} has been disabled.`
+            summary: 'Strategy Turned Off',
+            detail: st.openPositions > 0
+              ? `${strategy.name} takes no new entries and turns off after today; open positions keep their normal exit.`
+              : `${strategy.name} has been turned off.`
           });
         }
       };
     } else {
-      this.confirmTitle = 'Enable Strategy';
+      this.confirmTitle = 'Turn On Strategy';
       this.confirmMsg = `Are you sure you want to enable ${strategy.name}? It will start executing orders automatically on future trading days.`;
-      this.confirmBtnText = 'Enable';
+      this.confirmBtnText = 'Turn on';
       this.confirmRunningText = 'Enabling…';
       this.actionToExecute = async () => {
         const found = this.userDeployments.find(us => us.strategyId === strategy.id && us.status !== 'stopped');
         if (found) {
-          await this.strategyService.resumeUserStrategy(found.id);
+          const st = await this.strategyService.getDeploymentState(found.id);
+          await this.strategyService.deploymentAction(found.id, st.offAfterToday ? 'cancel_turn_off' : 'turn_on');
           this.messageService.add({
             severity: 'success',
             summary: 'Strategy Enabled',

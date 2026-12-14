@@ -86,7 +86,8 @@ def pre_entry_check_crude() -> dict:
                 "no entry today.", "info", date_str=today)
         return {"ready": 0, "skipped": 0, "disabled": True}
     deployments = [d for d in firebase_service.list_deployments_by_status("enabled")
-                   if d.get("strategyCode") == CRUDE_CODE]
+                   if d.get("strategyCode") == CRUDE_CODE
+                   and not firebase_service.entries_blocked_today(d, today)]
     accounts = ex._accounts_by_id()
     users = ex._users_by_id()
 
@@ -178,6 +179,7 @@ def _stage(today: str) -> tuple[list[dict], int]:
         d for d in (firebase_service.list_deployments_by_status("ready")
                     + firebase_service.list_deployments_by_status("enabled"))
         if d.get("strategyCode") == CRUDE_CODE and not d.get("pausedByAdmin")
+        and not firebase_service.entries_blocked_today(d, today)
     ]
     staged: list[dict] = []
     skipped = 0

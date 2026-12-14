@@ -44,7 +44,9 @@ export class AuthService {
         });
         userDoc$.subscribe({
           next: (data) => {
-            this._currentUser$.next(data as TradzoUser ?? null);
+            // Always take uid from Firebase Auth: user docs created outside the app
+            // (console/admin/seed) may lack a `uid` field, which made writes go to users/undefined.
+            this._currentUser$.next(data ? ({ ...data, uid: firebaseUser.uid } as TradzoUser) : null);
           },
           error: () => {
             this._currentUser$.next(null);

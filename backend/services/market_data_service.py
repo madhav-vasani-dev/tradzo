@@ -139,10 +139,24 @@ def _to_dt(value) -> datetime:
 
 
 def _get_market_data_token() -> str | None:
-    """Return the access token for the account flagged as market data source.
+    """Return the token to use for market data, app-wide.
 
-    Falls back to any connected Upstox account with a valid, non-expired decrypted token.
+    1. The admin's ordered market-data sources (Analytics tokens / Upstox accounts), with
+       automatic failover — see services/market_data_sources.py.
+    2. If none is configured or usable and "user fallback" is allowed (default): the account
+       flagged isMarketDataSource, then any connected Upstox account (the old behaviour).
     """
+    try:
+        from services import market_data_sources
+        token, _source = market_data_sources.get_token()
+        if token:
+            return token
+        if not market_data_sources.user_fallback_allowed():
+            log.error("No market data source is usable and the user-account fallback is off.")
+            return None
+    except Exception as exc:  # noqa: BLE001 — never let the source table break prices
+        log.warning("Market data sources unavailable, using the account fallback: %s", exc)
+
     # 1. Try the primary market data account first
     account = firebase_service.get_market_data_account()
     if account:

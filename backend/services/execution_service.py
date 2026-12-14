@@ -347,7 +347,7 @@ def pre_entry_check() -> dict:
 
     ready = skipped = 0
     for dep in deployments:
-        if dep.get("pausedByAdmin"):
+        if dep.get("pausedByAdmin") or firebase_service.entries_blocked_today(dep, today):
             skipped += 1
             continue
 
@@ -400,6 +400,7 @@ def _stage_nifty_deployments(today: str) -> tuple[list[dict], int]:
     deployments = [
         d for d in (all_ready + all_enabled)
         if d.get("strategyCode") == NIFTY_CODE and not d.get("pausedByAdmin")
+        and not firebase_service.entries_blocked_today(d, today)
     ]
 
     staged: list[dict] = []

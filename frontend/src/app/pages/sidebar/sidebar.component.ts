@@ -31,7 +31,9 @@ export class SidebarComponent {
   ];
 
   adminMenuItems: MenuItem[] = [
+    { label: 'Control Center',      icon: 'pi pi-th-large',       route: '/admin/control-center', adminOnly: true },
     { label: 'Users',               icon: 'pi pi-users',          route: '/admin/users',       adminOnly: true },
+    { label: 'Market Data',         icon: 'pi pi-wifi',           route: '/admin/market-data', adminOnly: true },
     { label: 'Strategy Management', icon: 'pi pi-sliders-h',      route: '/admin/strategies',  adminOnly: true },
     { label: 'Activity Monitor',    icon: 'pi pi-desktop',        route: '/admin/activity',    adminOnly: true },
     { label: 'Seasonality Data',    icon: 'pi pi-database',       route: '/admin/seasonality', adminOnly: true },

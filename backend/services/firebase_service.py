@@ -262,6 +262,19 @@ def list_deployments_by_strategy(strategy_id: str) -> list[dict]:
     return [{**d.to_dict(), "id": d.id} for d in docs]
 
 
+def entries_blocked_today(dep: dict, today: str | None = None) -> bool:
+    """True when the user (or admin) asked for no new entries on this deployment today.
+
+    Open positions are still managed (stops, exits); only NEW entries are skipped. The flag is
+    a date, so it lapses by itself tomorrow even if the 08:00 reset never runs.
+    """
+    if today is None:
+        from datetime import datetime
+        import pytz
+        today = datetime.now(pytz.timezone("Asia/Kolkata")).strftime("%Y-%m-%d")
+    return (dep or {}).get("noNewEntriesDate") == today
+
+
 def update_user_strategy_status(doc_id: str, status: str) -> None:
     """Update only the status field of a userStrategy document."""
     from datetime import datetime
@@ -289,6 +302,14 @@ def reset_all_strategy_statuses_to_enabled() -> int:
     for d in docs:
         data = d.to_dict() or {}
         if data.get("pausedByAdmin"):
+            continue
+        if data.get("offAfterToday"):
+            # "Turn off" was pressed while positions were open: it takes effect now.
+            from datetime import datetime
+            import pytz
+            d.reference.update({"status": "paused", "offAfterToday": False,
+                                "pausedAt": datetime.now(pytz.timezone("Asia/Kolkata")),
+                                "statusUpdatedAt": datetime.now(pytz.timezone("Asia/Kolkata"))})
             continue
         if data.get("status") in DAILY_STATUSES:
             update_user_strategy_status(d.id, "enabled")

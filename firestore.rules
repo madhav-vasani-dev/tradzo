@@ -29,10 +29,16 @@ service cloud.firestore {
     // ── users ────────────────────────────────────────────────────────────────
     // A user reads/creates/updates their own doc; admins read & update any user
     // (needed for the admin Users list and the grant/revoke-admin toggle).
+    // A user may never grant themselves admin rights, on create or update.
     match /users/{uid} {
       allow read:   if isSignedIn() && (request.auth.uid == uid || isAdmin());
-      allow create: if isSignedIn() && request.auth.uid == uid;
-      allow update: if isSignedIn() && (request.auth.uid == uid || isAdmin());
+      allow create: if isSignedIn() && request.auth.uid == uid
+                    && request.resource.data.get('isAdmin', false) == false
+                    && request.resource.data.get('isSuperUser', false) == false;
+      allow update: if isAdmin()
+                    || (isSignedIn() && request.auth.uid == uid
+                        && !request.resource.data.diff(resource.data).affectedKeys()
+                             .hasAny(['isAdmin', 'isSuperUser', 'modeChangedBy']));
       allow delete: if isAdmin();
     }
 
@@ -45,10 +51,26 @@ service cloud.firestore {
     }
 
     // ── userStrategies (deployments) ──────────────────────────────────────────
+    // Status, admin lock, today's flags and sizing change ONLY through the backend
+    // (/deployments/{id}/actions/*), which checks open positions and logs who did it.
+    // A user may create a deployment, and only in the plain "enabled" state.
     match /userStrategies/{id} {
-      allow read:         if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
-      allow create:       if isSignedIn() && request.resource.data.userId == request.auth.uid;
-      allow update, delete: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow read:   if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid
+                    && request.resource.data.status == 'enabled'
+                    && request.resource.data.pausedByAdmin == false
+                    && !request.resource.data.keys().hasAny(['lockedReason', 'noNewEntriesDate', 'offAfterToday']);
+      allow update, delete: if isAdmin();
+    }
+
+    // ── market data sources ───────────────────────────────────────────────────
+    // Managed by the backend; admins may read the list. Tokens are never readable.
+    match /marketDataSources/{id} {
+      allow read:  if isAdmin();
+      allow write: if false;
+    }
+    match /marketDataSecrets/{id} {
+      allow read, write: if false;
     }
 
     // ── positions (individual legs) ──────────────────────────────────────────

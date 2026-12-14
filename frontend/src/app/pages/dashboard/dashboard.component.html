@@ -81,6 +81,9 @@
             <a href="/strategies" class="action-btn-primary">Browse Strategies</a>
           </div>
         } @else {
+          @if (actionError) {
+            <div class="action-error" role="alert" style="color:#F87171;background:rgba(239,68,68,0.08);border:1px solid rgba(239,68,68,0.25);border-radius:8px;padding:8px 12px;margin-bottom:10px;font-size:0.85rem;">{{ actionError }}</div>
+          }
           <div class="strategy-list">
             @for (dep of deployedStrategies; track dep.id) {
               <div class="strategy-row-card">
@@ -112,15 +115,12 @@
                 </div>
 
                 <div class="row-actions">
-                  @if (dep.status === 'paused') {
-                    <button class="action-btn resume" (click)="resumeStrategy(dep.id)">
-                      <i class="pi pi-play-circle"></i> Resume
-                    </button>
-                  } @else if (dep.status === 'enabled' || dep.status === 'ready') {
-                    <button class="action-btn pause" (click)="pauseStrategy(dep.id)">
-                      <i class="pi pi-pause-circle"></i> Pause
-                    </button>
-                  }
+                  <app-deployment-actions
+                    [deployment]="dep"
+                    layout="row"
+                    (changed)="onActionSucceeded()"
+                    (failed)="onActionFailed($event)"
+                  ></app-deployment-actions>
                 </div>
 
               </div>

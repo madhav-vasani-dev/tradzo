@@ -16,7 +16,7 @@ import {
 } from '@angular/fire/firestore';
 import { Observable } from 'rxjs';
 import { map } from 'rxjs/operators';
-import { Strategy, UserStrategy, Position, StockMonthBasis } from '../../models/strategy.model';
+import { Strategy, UserStrategy, Position, StockMonthBasis, DeploymentState, DeploymentAction } from '../../models/strategy.model';
 import { BrokerName } from '../../models/broker-account.model';
 import { BACKEND_BASE_URL } from '../config';
 import { Auth } from '@angular/fire/auth';
@@ -195,45 +195,42 @@ export class StrategyService {
   }
 
 
-  /** Pause a user's strategy deployment */
-  async pauseUserStrategy(userStrategyId: string): Promise<void> {
-    const ref = doc(this.firestore, `userStrategies/${userStrategyId}`);
-    await updateDoc(ref, { status: 'paused', pausedAt: serverTimestamp(), pausedByAdmin: false });
-  }
+  // ── Deployment actions (all go through the backend) ──────────────────────
+  // Status, admin lock, today's flags and sizing can only change via
+  // POST /deployments/{id}/actions/{action}: the backend checks open positions,
+  // serialises with square-offs and logs who did what. Firestore rules block
+  // direct writes to these fields.
 
-  /** Stop a user's strategy deployment */
-  async stopUserStrategy(userStrategyId: string): Promise<void> {
-    const ref = doc(this.firestore, `userStrategies/${userStrategyId}`);
-    await updateDoc(ref, { status: 'stopped', stoppedAt: serverTimestamp() });
-  }
-
-  /** Resume a paused deployment */
-  async resumeUserStrategy(userStrategyId: string): Promise<void> {
-    const ref = doc(this.firestore, `userStrategies/${userStrategyId}`);
-    await updateDoc(ref, { status: 'enabled', pausedAt: null });
-  }
-
-  /** Stop a user's strategy deployment for today only */
-  async disableStrategyForToday(userStrategyId: string): Promise<void> {
-    const ref = doc(this.firestore, `userStrategies/${userStrategyId}`);
-    await updateDoc(ref, { status: 'disabled_today' });
-  }
-
-  /** Square off positions and stop strategy for today */
-  async squareOffUserStrategy(userStrategyId: string): Promise<any> {
+  private async backend<T = any>(path: string, method = 'GET', body?: unknown): Promise<T> {
     const token = await this.auth.currentUser?.getIdToken();
-    const response = await fetch(`${BACKEND_BASE_URL}/execution/square-off/${userStrategyId}`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${token}`
-      }
+    const response = await fetch(`${BACKEND_BASE_URL}${path}`, {
+      method,
+      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+      body: body === undefined ? undefined : JSON.stringify(body),
     });
+    const data = await response.json().catch(() => ({}));
     if (!response.ok) {
-      const data = await response.json();
-      throw new Error(data?.detail || 'Failed to square off strategy.');
+      throw new Error(data?.detail || `Request failed (${response.status}).`);
     }
-    return response.json();
+    return data as T;
+  }
+
+  /** Current state of a deployment and the actions allowed right now. */
+  getDeploymentState(userStrategyId: string): Promise<DeploymentState> {
+    return this.backend<DeploymentState>(`/deployments/${userStrategyId}`);
+  }
+
+  /** Run one deployment action; resolves to the new state. */
+  async deploymentAction(userStrategyId: string, action: DeploymentAction,
+                         body?: Record<string, unknown>): Promise<DeploymentState> {
+    const res = await this.backend<{ deployment: DeploymentState }>(
+      `/deployments/${userStrategyId}/actions/${action}`, 'POST', body ?? {});
+    return res.deployment;
+  }
+
+  /** Exit every open position of this deployment now (also blocks new entries today). */
+  squareOffUserStrategy(userStrategyId: string): Promise<DeploymentState> {
+    return this.deploymentAction(userStrategyId, 'exit_now');
   }
 
 

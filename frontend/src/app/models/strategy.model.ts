@@ -111,7 +111,26 @@ export interface StockMonthBasis {
 }
 
 /** Status of a deployed strategy for a user throughout the trading day. */
-export type UserStrategyStatus = 'enabled' | 'ready' | 'trade_active' | 'trade_closed' | 'paused' | 'stopped';
+export type UserStrategyStatus =
+  'enabled' | 'ready' | 'trade_active' | 'trade_closed' | 'paused' | 'stopped' | 'disabled_today';
+
+/** Actions the backend accepts on a deployment (POST /deployments/{id}/actions/{action}). */
+export type DeploymentAction =
+  'turn_on' | 'turn_off' | 'cancel_turn_off' | 'skip_today' | 'undo_skip' | 'no_new_entries' |
+  'allow_entries' | 'exit_now' | 'remove' | 'update_settings' | 'lock' | 'unlock';
+
+/** A deployment's live state from the backend, with the actions allowed right now. */
+export interface DeploymentState {
+  id: string;
+  status: UserStrategyStatus;
+  locked: boolean;
+  lockedReason?: string | null;
+  noNewEntriesToday: boolean;
+  offAfterToday: boolean;
+  openPositions: number;
+  /** Includes 'edit_settings', which maps to the 'update_settings' action. */
+  actions: string[];
+}
 
 export interface UserStrategy {
   id: string;
@@ -127,6 +146,12 @@ export interface UserStrategy {
   statusUpdatedAt: any;
   deployedAt: any;
   pausedByAdmin: boolean;
+  /** Shown to the user while an admin has locked this deployment. */
+  lockedReason?: string | null;
+  /** 'YYYY-MM-DD': no new entries on that day (open positions are still managed). */
+  noNewEntriesDate?: string | null;
+  /** Turned off with positions open: becomes 'paused' at the next 08:00 reset. */
+  offAfterToday?: boolean;
   lastTradedAt?: any | null;
   pausedAt?: any | null;
   stoppedAt?: any | null;

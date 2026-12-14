@@ -1,0 +1,108 @@
+@if (current && !hideNotes) {
+  <div class="da-notes">
+    @if (current.locked) {
+      <div class="da-note danger"><i class="pi pi-lock"></i> Locked by admin: {{ current.lockedReason || 'no reason given' }}</div>
+    }
+    @if (current.offAfterToday) {
+      <div class="da-note warn"><i class="pi pi-power-off"></i> Turning off after today — open positions keep their stop and normal exit.</div>
+    } @else if (current.noNewEntriesToday) {
+      <div class="da-note warn"><i class="pi pi-ban"></i> No new entries today.</div>
+    }
+    @if (current.status === 'disabled_today') {
+      <div class="da-note"><i class="pi pi-calendar-minus"></i> Skipped for today — runs again from the next trading day.</div>
+    }
+    @if (current.openPositions > 0) {
+      <div class="da-note"><i class="pi pi-briefcase"></i> {{ current.openPositions }} open position(s)</div>
+    }
+  </div>
+}
+
+<div class="da-buttons" [class.row]="layout === 'row'">
+  @if (loading && !current) {
+    <span class="da-loading">Loading…</span>
+  }
+  @for (b of buttons; track b.key) {
+    <button type="button" class="da-btn {{ b.tone }}" (click)="run(b.key)">
+      <i class="pi {{ b.icon }}" aria-hidden="true"></i> {{ b.label }}
+    </button>
+  }
+</div>
+
+<app-confirm-action-dialog
+  [(visible)]="showConfirm"
+  [title]="confirmTitle"
+  [message]="confirmMsg"
+  [confirmText]="confirmText"
+  [runningText]="runningText"
+  [action]="confirmAction"
+  (failed)="onConfirmFailed($event)"
+></app-confirm-action-dialog>
+
+<p-dialog [(visible)]="showTurnOff" [modal]="true" header="Turn off — positions are open"
+          [closable]="!busy" [style]="{ width: '480px', maxWidth: '95vw' }" styleClass="custom-confirm-dialog">
+  <p class="da-text">{{ current?.openPositions }} position(s) of {{ deployment.strategyName }} are still open. What should happen to them?</p>
+  <div class="da-choices">
+    <button type="button" class="da-choice" [disabled]="busy" (click)="turnOff('after_today')">
+      <strong>Keep them until their normal exit</strong>
+      <span>No new entries from now. The strategy turns off at the next day's reset.</span>
+    </button>
+    <button type="button" class="da-choice danger" [disabled]="busy" (click)="turnOff('exit_now')">
+      <strong>Exit them now and turn off</strong>
+      <span>Closes every open position at market, then turns the strategy off.</span>
+    </button>
+  </div>
+  @if (busy) { <div class="da-running">Working…</div> }
+  @if (dialogError) { <div class="da-error">{{ dialogError }}</div> }
+</p-dialog>
+
+<p-dialog [(visible)]="showLock" [modal]="true" header="Lock strategy (admin)"
+          [closable]="!busy" [style]="{ width: '480px', maxWidth: '95vw' }" styleClass="custom-confirm-dialog">
+  <p class="da-text">The user can't turn {{ deployment.strategyName }} on, change it or take entries until you unlock it. Open positions are still exited by the schedule, and the user can still exit them.</p>
+  <label class="da-field">
+    <span>Reason (shown to the user)</span>
+    <input type="text" [(ngModel)]="lockReason" maxlength="200" placeholder="e.g. Margin shortfall — contact support">
+  </label>
+  @if (dialogError) { <div class="da-error">{{ dialogError }}</div> }
+  <div class="da-dialog-actions">
+    <button type="button" class="da-btn plain" [disabled]="busy" (click)="showLock = false">Cancel</button>
+    <button type="button" class="da-btn danger" [disabled]="busy" (click)="lock()">{{ busy ? 'Locking…' : 'Lock' }}</button>
+  </div>
+</p-dialog>
+
+<p-dialog [(visible)]="showSettings" [modal]="true" header="Edit settings"
+          [closable]="!busy" [style]="{ width: '520px', maxWidth: '95vw' }" styleClass="custom-confirm-dialog">
+  @if (settingsLoading) {
+    <div class="da-running">Loading…</div>
+  } @else {
+    <p class="da-text">Changes apply from the next entry. Open positions keep their current size.</p>
+    @if (perStock) {
+      <div class="da-stock-grid">
+        @for (st of settingsStrategy?.stocks ?? []; track st.symbol) {
+          <label class="da-field">
+            <span>{{ st.symbol }} multiple</span>
+            <input type="number" min="0" max="50" step="1" [(ngModel)]="settingsStocks[st.symbol]">
+          </label>
+        }
+      </div>
+      <p class="da-hint">0 = don't trade that stock.</p>
+    } @else {
+      <label class="da-field">
+        <span>Lot multiplier</span>
+        <input type="number" min="1" max="50" step="1" [(ngModel)]="settingsMultiplier">
+      </label>
+    }
+    <label class="da-field">
+      <span>Broker account</span>
+      <select [(ngModel)]="settingsAccountId">
+        @for (a of settingsAccounts; track a.id) {
+          <option [value]="a.id">{{ accountLabel(a) }}</option>
+        }
+      </select>
+    </label>
+    @if (dialogError) { <div class="da-error">{{ dialogError }}</div> }
+    <div class="da-dialog-actions">
+      <button type="button" class="da-btn plain" [disabled]="busy" (click)="showSettings = false">Cancel</button>
+      <button type="button" class="da-btn primary" [disabled]="busy" (click)="saveSettings()">{{ busy ? 'Saving…' : 'Save' }}</button>
+    </div>
+  }
+</p-dialog>

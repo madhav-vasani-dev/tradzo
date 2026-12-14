@@ -1,131 +1,110 @@
-<p-toast position="top-right"></p-toast>
+<p-toast></p-toast>
+<div class="cc-page">
+  <div><a routerLink="/admin/control-center" class="cc-small" style="color:#00C2E8">← Control Center</a></div>
 
-<div class="admin-detail-page">
+  @if (error) { <div class="cc-error-banner" role="alert">{{ error }}</div> }
+  @if (loading && !data) { <div class="cc-empty">Loading…</div> }
 
-  <!-- ── Back button ─────────────────────────────────────────────────────── -->
-  <button class="back-btn" (click)="goBack()">
-    <i class="pi pi-arrow-left"></i> Back to Users
-  </button>
-
-  @if (isLoading) {
-    <div class="loading-card glass-card">
-      <div class="spinner"></div>
-      <p>Loading user details...</p>
-    </div>
-  }
-
-  @if (!isLoading && user) {
-    <div class="detail-layout">
-
-      <!-- ── User Profile Card ──────────────────────────────────────────── -->
-      <div class="profile-card glass-card">
-        <div class="profile-avatar" [class.super]="user.isSuperUser" [class.admin]="user.isAdmin">
-          {{ (user.username || user.email || '?').charAt(0).toUpperCase() }}
+  @if (data) {
+    <section class="cc-card ud-head">
+      <div>
+        <h1 class="cc-title">{{ name }}</h1>
+        <div class="cc-sub">{{ data.user.email }} · uid {{ data.user.id }} · joined {{ dateTime(data.user.createdAt) }}</div>
+        <div class="cc-pills" style="margin-top:8px">
+          <span class="cc-tag muted">{{ data.user.isAdmin ? 'Admin' : 'User' }}</span>
+          @if (!data.user.hasUidField) { <span class="cc-tag lock" title="Created outside the app">uid field missing</span> }
+          <button type="button" class="cc-btn" [disabled]="togglingRole" (click)="toggleAdmin()">{{ data.user.isAdmin ? 'Revoke admin' : 'Make admin' }}</button>
         </div>
-        <div class="profile-info">
-          <div class="profile-name">{{ user.username || 'Unnamed User' }}</div>
-          <div class="profile-email">{{ user.email }}</div>
-        </div>
-
-        <div class="profile-meta">
-          <div class="meta-row">
-            <span class="meta-label">User ID</span>
-            <span class="meta-value mono">{{ user.uid }}</span>
-          </div>
-          <div class="meta-row">
-            <span class="meta-label">Joined</span>
-            <span class="meta-value">{{ formatDate(user.createdAt) }}</span>
-          </div>
-          <div class="meta-row">
-            <span class="meta-label">Role</span>
-            <span class="meta-value">
-              <span class="role-badge" [class.role-super]="user.isSuperUser" [class.role-admin]="user.isAdmin && !user.isSuperUser" [class.role-user]="!user.isAdmin">
-                {{ user.isSuperUser ? 'Super Admin' : user.isAdmin ? 'Admin' : 'User' }}
-              </span>
-            </span>
-          </div>
-        </div>
-
-        @if (!user.isSuperUser) {
-          <button
-            class="role-toggle-btn"
-            [class.danger]="user.isAdmin"
-            [disabled]="togglingRole"
-            (click)="toggleAdmin()"
-          >
-            @if (togglingRole) {
-              <span class="spinner-xs"></span>
-            } @else {
-              <i class="pi" [class.pi-user-minus]="user.isAdmin" [class.pi-user-plus]="!user.isAdmin"></i>
-            }
-            {{ user.isAdmin ? 'Remove Admin Role' : 'Grant Admin Role' }}
-          </button>
-        }
       </div>
-
-      <!-- ── Deployed Strategies ───────────────────────────────────────── -->
-      <div class="strategies-section">
-        <div class="section-title">
-          <i class="pi pi-chart-line"></i>
-          Deployed Strategies
-          <span class="count-pill">{{ userStrategies.length }}</span>
+      <div class="ud-mode">
+        <div class="cc-note">Trading mode</div>
+        <div class="ud-toggle" role="group" aria-label="Trading mode">
+          <button type="button" [class.on-live]="data.user.live" (click)="setMode(true)">Live orders</button>
+          <button type="button" [class.on-sim]="!data.user.live" (click)="setMode(false)">Simulation</button>
         </div>
+        @if (data.user.modeChangedAt) { <div class="cc-note">Changed by {{ data.user.modeChangedBy }} · {{ dateTime(data.user.modeChangedAt) }}</div> }
+      </div>
+    </section>
 
-        @if (userStrategies.length === 0) {
-          <div class="empty-strategies glass-card">
-            <i class="pi pi-chart-bar"></i>
-            <p>No strategies deployed yet</p>
-          </div>
-        }
-
-        <div class="strategies-list">
-          @for (us of userStrategies; track us.id) {
-            <div class="strategy-row glass-card">
-              <div class="sr-main">
-                <div class="sr-name">{{ us.strategyId }}</div>
-                <div class="sr-meta">
-                  <span>{{ us.brokerName | titlecase }}</span>
-                  <span class="sep">·</span>
-                  <span>{{ formatMoney(us.deployedAmount, us.currency) }}</span>
-                  <span class="sep">·</span>
-                  <span>Deployed {{ formatDate(us.deployedAt) }}</span>
-                </div>
-              </div>
-              <div class="sr-right">
-                <span class="status-chip" [class]="getStatusClass(us.status)">
-                  {{ us.status }}
-                </span>
-                <div class="sr-actions">
-                  @if (us.status === 'enabled' || us.status === 'ready' || us.status === 'trade_active') {
-                    <button
-                      class="admin-action-btn pause"
-                      [disabled]="actionLoading === us.id"
-                      (click)="pauseStrategy(us)"
-                    >
-                      @if (actionLoading === us.id) { <span class="spinner-xs"></span> }
-                      @else { <i class="pi pi-pause"></i> }
-                      Pause
-                    </button>
-                  }
-                  @if (us.status === 'paused') {
-                    <button
-                      class="admin-action-btn resume"
-                      [disabled]="actionLoading === us.id"
-                      (click)="resumeStrategy(us)"
-                    >
-                      @if (actionLoading === us.id) { <span class="spinner-xs"></span> }
-                      @else { <i class="pi pi-play"></i> }
-                      Resume
-                    </button>
-                  }
-                </div>
-              </div>
+    <section class="ud-section">
+      <h2 class="ud-h2">Broker accounts</h2>
+      <div class="ud-accounts">
+        @for (a of data.accounts; track a.id) {
+          <div class="cc-card">
+            <div class="cc-card-head"><h2>{{ a.broker | titlecase }} · {{ a['brokerAccountId'] || a['displayName'] }}</h2>
+              <span class="cc-tag" [class.live]="a.health.state === 'ready'" [class.sim]="a.health.state === 'expired'" [class.lock]="a.health.state === 'login_failed' || a.health.state === 'disconnected'">
+                {{ a.health.state === 'ready' ? 'Ready' : a.health.state === 'expired' ? 'Expired' : a.health.state === 'login_failed' ? 'Login failed' : 'Disconnected' }}</span></div>
+            <div class="ud-facts">
+              <div><div class="cc-note">Connected</div>{{ dateTime(a['connectedAt']) }}</div>
+              <div><div class="cc-note">{{ a.broker === 'kotak' ? 'Last auto-login' : 'Token expires' }}</div>{{ dateTime(a.broker === 'kotak' ? a['lastLoginAt'] : a['expiresAt']) }}</div>
+              @if (a.broker === 'kotak') { <div><div class="cc-note">Server IP Kotak saw</div>{{ a['kotakSeenIp'] || '—' }}</div> }
+              <div><div class="cc-note">Last error</div><span [class.cc-err]="a['lastLoginError']">{{ a['lastLoginError'] || 'None' }}</span></div>
             </div>
-          }
-        </div>
+          </div>
+        } @empty { <div class="cc-card cc-empty">No broker accounts.</div> }
       </div>
+    </section>
 
-    </div>
+    <section class="cc-card">
+      <div class="cc-card-head"><h2>Deployments</h2></div>
+      @for (d of data.deployments; track d.id) {
+        <div class="ud-dep">
+          <div class="ud-dep-info">
+            <div style="font-weight:700">{{ d.strategyName }}</div>
+            <div class="cc-small cc-muted">{{ d.brokerName | titlecase }} · {{ d.account.label || '—' }}
+              @if (d.account.reason) { · <span class="cc-warn">{{ d.account.reason }}</span> }</div>
+            <div class="cc-small">Size: <span [class.cc-warn]="d.noStocksSelected">{{ sizeLabel(d) }}</span></div>
+            <div class="cc-small">Pre-check today:
+              @if (d.precheck) { <span [class]="severityClass(d.precheck.severity)">{{ time(d.precheck.createdAt) }} · {{ d.precheck.message }}</span> } @else { <span class="cc-muted">—</span> }</div>
+            <div class="cc-small">Today: {{ d.tradesToday }} position(s) · {{ money(d.pnlToday) }}</div>
+          </div>
+          <div class="ud-dep-actions">
+            <app-deployment-actions [deployment]="asDeployment(d)" [state]="d.state" [admin]="true" layout="row"
+              (changed)="onDone()" (failed)="onFailed($event)"></app-deployment-actions>
+          </div>
+        </div>
+      } @empty { <div class="cc-empty">No deployments.</div> }
+    </section>
+
+    <section class="cc-card">
+      <div class="cc-card-head"><h2>Positions today</h2><span class="cc-note">Only orders Tradzo placed — manual broker trades don't appear here</span></div>
+      <div class="cc-table-wrap">
+        <table class="cc-table" style="min-width: 900px">
+          <thead><tr><th scope="col" style="width:16%">Symbol</th><th scope="col" style="width:8%">Side</th><th scope="col" style="width:8%">Qty</th>
+            <th scope="col" style="width:12%">Entry</th><th scope="col" style="width:12%">LTP / exit</th><th scope="col" style="width:12%">P&amp;L</th>
+            <th scope="col" style="width:14%">Status</th><th scope="col" style="width:18%">Entered</th></tr></thead>
+          <tbody>
+            @for (p of data.positions; track p['id']) {
+              <tr>
+                <td>{{ p['symbol'] }} @if (p['isPaper']) { <span class="cc-tag muted">paper</span> }</td>
+                <td>{{ p['side'] || (p['optionType'] ? 'SELL' : '—') }}</td>
+                <td>{{ p['quantity'] }}</td>
+                <td>{{ p['entryPrice'] ?? '—' }}</td>
+                <td>{{ p['exitPrice'] ?? p['ltp'] ?? '—' }}</td>
+                <td [class.cc-ok]="(posPnl(p) ?? 0) > 0" [class.cc-err]="(posPnl(p) ?? 0) < 0">{{ money(posPnl(p)) }}</td>
+                <td class="cc-small">{{ p['status'] }}@if (p['exitReason']) { · {{ p['exitReason'] }} }</td>
+                <td class="cc-small cc-muted">{{ dateTime(p['entryAt']) }}</td>
+              </tr>
+            } @empty { <tr><td colspan="8" class="cc-empty">No positions today.</td></tr> }
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="cc-card">
+      <div class="cc-card-head"><h2>Today's log</h2><span class="cc-note">This user's entries, plus system errors that affected everyone</span></div>
+      <div class="ud-log">
+        @for (l of data.log; track l.id) {
+          <div class="ud-log-row">
+            <span class="cc-muted">{{ time(l.createdAt) }}</span>
+            <span [class]="severityClass(l.severity)">{{ l.system ? 'system · ' : '' }}{{ l.type }}</span>
+            <span>{{ l.message }}</span>
+          </div>
+        } @empty { <div class="cc-empty">Nothing logged today.</div> }
+      </div>
+    </section>
   }
-
 </div>
+
+<app-confirm-action-dialog [(visible)]="showConfirm" [title]="confirmTitle" [message]="confirmMsg"
+  [confirmText]="confirmText" runningText="Switching…" [action]="confirmAction" (failed)="onFailed($event)"></app-confirm-action-dialog>
