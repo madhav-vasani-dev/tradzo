@@ -501,6 +501,7 @@ async def _place_protected(
     filled_total = 0
     notional = 0.0
     order_ids: list[str] = []
+    last_msg = ""
 
     def _fail(msg: str, ambiguous: bool = False) -> OrderNotFilled:
         avg = notional / filled_total if filled_total else 0.0
@@ -568,6 +569,14 @@ async def _place_protected(
                 "order_ids": order_ids,
             }
 
+        if state["status"] == "rejected":
+            # A broker/exchange rejection (segment blocked, margin, RMS, price band…) won't be
+            # cured by re-pricing — stop and surface the broker's reason.
+            log.warning("%s %s attempt %d rejected by broker: %s", side, instrument_key, attempt + 1,
+                        state["message"] or "no reason given")
+            raise _fail(f"rejected by broker on attempt {attempt + 1}: {state['message'] or 'no reason given'}")
+
+        last_msg = state["message"]
         log.warning(
             "%s %s attempt %d/%d not filled (%s, ref %.2f, buffer %.1f%%): status=%s filled=%d/%d %s",
             side, instrument_key, attempt + 1, attempts,
@@ -575,7 +584,7 @@ async def _place_protected(
             state["status"], filled_total, quantity, state["message"],
         )
 
-    raise _fail(f"not filled after {attempts} attempts")
+    raise _fail(f"not filled after {attempts} attempts" + (f" — last broker message: {last_msg}" if last_msg else ""))
 
 
 async def place_sell_market(

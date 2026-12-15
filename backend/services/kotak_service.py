@@ -1213,6 +1213,9 @@ def chain_strikes(chain: dict) -> dict[float, dict]:
     return out
 
 
+WIDE_CHAIN_COUNT = 300
+
+
 async def option_legs(handle, *, exchange: str, underlying: str, expiry: str, strike: float,
                       count: int = 40) -> dict:
     """Kotak instrument keys + LTPs for the CE and PE at one strike/expiry.
@@ -1224,6 +1227,17 @@ async def option_legs(handle, *, exchange: str, underlying: str, expiry: str, st
                                count=count)
     strikes = chain_strikes(chain)
     row = strikes.get(float(strike))
+    if (not row or "CE" not in row or "PE" not in row) and count < WIDE_CHAIN_COUNT:
+        # Kotak's `count` window is not always centred on the money; ask for the whole chain.
+        log.info("Strike %s not in Kotak %s %s %s-strike chain — fetching the full chain",
+                 strike, underlying, expiry, count)
+        try:
+            chain = await option_chain(handle, exchange=exchange, underlying=underlying, expiry=expiry,
+                                       count=WIDE_CHAIN_COUNT)
+            strikes = chain_strikes(chain)
+            row = strikes.get(float(strike))
+        except KotakError as exc:
+            log.warning("Kotak full-chain request failed: %s", exc)
     if not row or "CE" not in row or "PE" not in row:
         sample = sorted(strikes)[:3] + ["…"] + sorted(strikes)[-3:] if strikes else []
         raise KotakError(f"Strike {strike} ({expiry}) not in Kotak {underlying} chain; have {sample}")

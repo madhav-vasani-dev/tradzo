@@ -105,12 +105,35 @@ def choose_basis(cur: dict | None, nxt: dict) -> str:
     return "current" if abs(cur["ce"] - cur["pe"]) < abs(nxt["ce"] - nxt["pe"]) else "paired"
 
 
+class StrikeOutOfRange(RuntimeError):
+    """The strikes on hand do not cover the futures price (e.g. a partial option chain)."""
+
+
+def strike_step(strikes: list[float]) -> float:
+    ks = sorted(set(strikes))
+    gaps = [b - a for a, b in zip(ks, ks[1:]) if b - a > 0]
+    return min(gaps) if gaps else 50.0
+
+
 def nearest_strike(price: float, strikes: list[float]) -> float:
+    """The listed strike closest to `price`.
+
+    Refuses (StrikeOutOfRange) when that strike is more than max(2 strike steps, 1% of price)
+    away: it means the strike list does not cover the futures price, and selling a strike far
+    from the money is never what the strategy wants.
+    """
     if price <= 0:
         raise RuntimeError(f"Invalid {UNDERLYING} futures price {price}")
     if not strikes:
         raise RuntimeError(f"No {UNDERLYING} strikes available")
-    return min(strikes, key=lambda k: (abs(k - price), k))
+    k = min(strikes, key=lambda x: (abs(x - price), x))
+    tolerance = max(2 * strike_step(strikes), 0.01 * price)
+    if abs(k - price) > tolerance:
+        raise StrikeOutOfRange(
+            f"Nearest {UNDERLYING} strike {k:g} is {abs(k - price):.0f} away from futures {price:.2f} — "
+            f"the strike list ({min(strikes):g}–{max(strikes):g}, {len(strikes)} strikes) does not cover "
+            f"the futures price; refusing to pick an ATM")
+    return k
 
 
 def _ist_today() -> date:
@@ -339,6 +362,49 @@ async def _kotak_plan(handle, today: date) -> tuple[dict, dict]:
     return plan_contracts(exps, list(futs), today), futs
 
 
+KOTAK_CHAIN_COUNT = 40
+KOTAK_WIDE_CHAIN_COUNT = 300
+
+
+def _paired_strikes(chain: dict) -> dict:
+    from services import kotak_service
+
+    return {k: v for k, v in kotak_service.chain_strikes(chain).items() if "CE" in v and "PE" in v}
+
+
+async def _kotak_chain_covering(handle, expiry: date, prices: list[float]) -> tuple[dict, dict]:
+    """Option chain whose strikes cover every price in `prices`.
+
+    Kotak's `count` returns a window of strikes that is not always centred on the futures price
+    (on 15 Dec 2026 a 40-strike CRUDEOILM chain topped out at 5400 with futures at 7101). If the
+    first window misses a price, ask again for the whole chain.
+    """
+    from services import kotak_service
+
+    chain = await kotak_service.option_chain(handle, exchange=KOTAK_SEGMENT, underlying=UNDERLYING,
+                                             expiry=expiry.isoformat(), count=KOTAK_CHAIN_COUNT)
+    strikes = _paired_strikes(chain)
+
+    def covers(ks) -> bool:
+        if not ks:
+            return False
+        step = strike_step(list(ks))
+        return all(min(ks) - step <= p <= max(ks) + step for p in prices if p > 0)
+
+    if not covers(strikes):
+        log.warning("Kotak %s chain (%s strikes, %s–%s) misses futures %s — fetching the full chain",
+                    UNDERLYING, len(strikes), min(strikes, default=None), max(strikes, default=None), prices)
+        try:
+            wide = await kotak_service.option_chain(handle, exchange=KOTAK_SEGMENT, underlying=UNDERLYING,
+                                                    expiry=expiry.isoformat(), count=KOTAK_WIDE_CHAIN_COUNT)
+            wide_strikes = _paired_strikes(wide)
+            if len(wide_strikes) >= len(strikes):
+                chain, strikes = wide, wide_strikes
+        except Exception as exc:  # noqa: BLE001 — nearest_strike() below refuses if still uncovered
+            log.warning("Kotak full %s chain request failed: %s", UNDERLYING, exc)
+    return chain, strikes
+
+
 async def kotak_snapshot(handle, today: date | None = None, basis: str = "paired") -> dict:
     from services import kotak_service
 
@@ -349,9 +415,7 @@ async def kotak_snapshot(handle, today: date | None = None, basis: str = "paired
     fut_exp = plan["current_fut"] if use_current else plan["paired_fut"]
     fut_neo, fut_sym, fut_price = await _kotak_fut_ltp(handle, futs, fut_exp)
 
-    chain = await kotak_service.option_chain(handle, exchange=KOTAK_SEGMENT, underlying=UNDERLYING,
-                                             expiry=expiry.isoformat(), count=40)
-    strikes = {k: v for k, v in kotak_service.chain_strikes(chain).items() if "CE" in v and "PE" in v}
+    chain, strikes = await _kotak_chain_covering(handle, expiry, [fut_price])
     atm = nearest_strike(fut_price, list(strikes))
     lot, mult = kotak_service.chain_lot_info(chain)
     ce, pe = strikes[atm]["CE"], strikes[atm]["PE"]
@@ -389,15 +453,17 @@ async def _kotak_decide(handle, today: date) -> dict:
                                                for k, v in plan.items()}, "basis": "paired", "source": "kotak"}
     if not plan["gap"]:
         return out
-    chain = await kotak_service.option_chain(handle, exchange=KOTAK_SEGMENT, underlying=UNDERLYING,
-                                             expiry=plan["option_expiry"].isoformat(), count=40)
-    strikes = {k: v for k, v in kotak_service.chain_strikes(chain).items() if "CE" in v and "PE" in v}
-    cands = {}
+    prices = {}
     for name, fexp in (("current", plan["current_fut"]), ("paired", plan["paired_fut"])):
         try:
-            _, _, price = await _kotak_fut_ltp(handle, futs, fexp)
+            _, _, prices[name] = await _kotak_fut_ltp(handle, futs, fexp)
         except RuntimeError:
             continue
+    if "paired" not in prices:
+        raise RuntimeError("No LTP for next-month CRUDEOILM futures")
+    _, strikes = await _kotak_chain_covering(handle, plan["option_expiry"], list(prices.values()))
+    cands = {}
+    for name, price in prices.items():
         k = nearest_strike(price, list(strikes))
         cands[name] = {"fut_price": price, "strike": k, "ce": strikes[k]["CE"]["ltp"], "pe": strikes[k]["PE"]["ltp"]}
     if "paired" not in cands:
