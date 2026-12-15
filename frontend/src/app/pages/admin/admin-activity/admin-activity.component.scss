@@ -333,7 +333,8 @@ input:checked + .slider {
     .header-stats {
       width: 100%;
       display: grid;
-      grid-template-columns: repeat(3, 1fr);
+      // minmax(0, 1fr): a long label ("Success Rate") must not widen its column past the screen
+      grid-template-columns: repeat(3, minmax(0, 1fr));
       gap: 0.5rem;
 
       .stat-pill {
@@ -345,6 +346,9 @@ input:checked + .slider {
         }
         .stat-lbl {
           font-size: 0.6rem;
+          letter-spacing: 0.03em;
+          text-align: center;
+          white-space: normal;
         }
       }
     }

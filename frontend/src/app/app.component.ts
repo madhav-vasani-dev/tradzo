@@ -42,18 +42,30 @@ export class AppComponent implements OnInit, OnDestroy {
 
     this.router.events.subscribe((event) => {
       if (event instanceof NavigationEnd) {
+        // Close the phone menu once a page is chosen (it used to stay open over the page).
+        this.sidebarVisible = false;
         if (event.url === '/auth' || event.url.startsWith('/auth')) {
           this.isAuthRoute = true;
         } else {
           this.isAuthRoute = false;
         }
 
-        const path = event.url.split('?')[0].split('/')[1];
+        const parts = event.url.split('?')[0].split('#')[0].split('/').filter(Boolean);
+        // Admin pages are /admin/<page>: title them by the page, not "Admin".
+        const path = parts[0] === 'admin' && parts[1] ? parts[1] : parts[0];
         if (!path) {
           this.pageTitle = 'Dashboard';
         } else {
+          const key = parts[0] === 'admin' ? `admin/${parts[1] ?? ''}` : path;
+          const named: Record<string, string> = {
+            'pnl': 'P&L Report',
+            'admin/strategies': 'Strategy Management',
+            'admin/activity': 'Activity Monitor',
+            'admin/seasonality': 'Seasonality Data',
+            'admin/market-data': 'Market Data',
+          };
           // Convert kebab-case to Title Case (e.g., "broker-accounts" → "Broker Accounts")
-          this.pageTitle = path
+          this.pageTitle = named[key] ?? path
             .split('-')
             .map(word => word.charAt(0).toUpperCase() + word.slice(1))
             .join(' ');
@@ -79,7 +91,11 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   toggleSidebar() {
-    if (typeof window !== 'undefined' && window.innerWidth >= 992) {
+    // Same test as the CSS that shows the desktop sidebar (min-width: 992px). innerWidth was
+    // wrong on phones: when a page is wider than the screen, Android Chrome zooms out and
+    // innerWidth exceeds 992, so the button toggled the (hidden) desktop sidebar instead of
+    // opening the drawer.
+    if (typeof window !== 'undefined' && window.matchMedia('(min-width: 992px)').matches) {
       this.desktopSidebarVisible = !this.desktopSidebarVisible;
     } else {
       this.sidebarVisible = !this.sidebarVisible;

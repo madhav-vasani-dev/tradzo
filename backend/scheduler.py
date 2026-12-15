@@ -364,6 +364,9 @@ def start_scheduler() -> AsyncIOScheduler | None:
 # ── Job results, for the admin Control Center ────────────────────────────────
 
 _job_results: dict[str, dict] = {}
+# config.IST is the zone NAME (a str, used by CronTrigger); datetimes need a tzinfo object.
+import pytz as _pytz
+_IST_TZ = _pytz.timezone("Asia/Kolkata")
 
 
 def _short(value) -> str | None:
@@ -378,7 +381,7 @@ def _short(value) -> str | None:
 def _record_job_event(event) -> None:
     from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_MISSED
     _job_results[event.job_id] = {
-        "at": datetime.now(IST).isoformat(),
+        "at": datetime.now(_IST_TZ).isoformat(),
         "ok": event.code not in (EVENT_JOB_ERROR, EVENT_JOB_MISSED),
         "missed": event.code == EVENT_JOB_MISSED,
         "error": str(getattr(event, "exception", None) or "")[:200] or None,
@@ -392,7 +395,7 @@ def job_status() -> dict:
         return {"running": False, "jobs": []}
     jobs = []
     for j in _scheduler.get_jobs():
-        nxt = j.next_run_time.astimezone(IST).isoformat() if j.next_run_time else None
+        nxt = j.next_run_time.astimezone(_IST_TZ).isoformat() if getattr(j, "next_run_time", None) else None
         jobs.append({"id": j.id, "next": nxt, "last": _job_results.get(j.id)})
     jobs.sort(key=lambda j: j["next"] or "9999")
     return {"running": bool(_scheduler.running), "jobs": jobs}

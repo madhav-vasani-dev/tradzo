@@ -48,20 +48,20 @@
           <tbody>
             @for (s of data.sources; track s.id; let i = $index) {
               <tr>
-                <td>
+                <td data-label="Order">
                   <div class="md-order">
                     <span class="md-num" [class.cc-info]="s.id === data.activeSourceId">{{ i + 1 }}</span>
                     <button type="button" class="md-arrow" [disabled]="busy || i === 0" (click)="move(i, -1)" aria-label="Move up"><i class="pi pi-arrow-up"></i></button>
                     <button type="button" class="md-arrow" [disabled]="busy || i === data.sources.length - 1" (click)="move(i, 1)" aria-label="Move down"><i class="pi pi-arrow-down"></i></button>
                   </div>
                 </td>
-                <td><div style="font-weight:600">{{ s.name }}</div>@if (s.tokenTail) { <div class="cc-note">token …{{ s.tokenTail }}</div> }</td>
-                <td class="cc-small">{{ s.type === 'analytics_token' ? 'Analytics token (1 yr)' : 'Upstox account (daily login)' }}</td>
-                <td class="cc-small"><span [class]="statusOf(s).cls">● {{ statusOf(s).text }}</span>
+                <td data-label="Source"><div style="font-weight:600">{{ s.name }}</div>@if (s.tokenTail) { <div class="cc-note">token …{{ s.tokenTail }}</div> }</td>
+                <td data-label="Type" class="cc-small">{{ s.type === 'analytics_token' ? 'Analytics token (1 yr)' : 'Upstox account (daily login)' }}</td>
+                <td data-label="Status" class="cc-small"><span [class]="statusOf(s).cls">● {{ statusOf(s).text }}</span>
                   @if (s.lastError && statusOf(s).text === 'Failing') { <div class="cc-muted">{{ s.lastError }}</div> }</td>
-                <td class="cc-small">{{ s.type === 'analytics_token' ? date(s.expiresAt) : 'Daily, ~03:30' }}</td>
-                <td class="cc-small cc-muted">{{ when(s.lastCheckAt) }}</td>
-                <td>
+                <td data-label="Expires" class="cc-small">{{ s.type === 'analytics_token' ? date(s.expiresAt) : 'Daily, ~03:30' }}</td>
+                <td data-label="Last check" class="cc-small cc-muted">{{ when(s.lastCheckAt) }}</td>
+                <td data-label="Actions">
                   <div class="cc-pills">
                     @if (i > 0) { <button type="button" class="cc-btn" [disabled]="busy" (click)="makePrimary(i)">Make primary</button> }
                     @if (s.type === 'analytics_token') { <button type="button" class="cc-btn" [disabled]="busy" (click)="openReplace(s)">Replace token</button> }

@@ -1,6 +1,7 @@
 import { Component, OnInit, OnDestroy, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
+import { RouterLink } from '@angular/router';
 import { ConfirmActionDialogComponent } from '../../shared/components/confirm-action-dialog/confirm-action-dialog.component';
 import { DeploymentActionsComponent } from '../../shared/components/deployment-actions/deployment-actions.component';
 import { Auth, user } from '@angular/fire/auth';
@@ -14,7 +15,7 @@ import { TradzoUser } from '../../models/user.model';
 @Component({
   selector: 'app-dashboard',
   standalone: true,
-  imports: [CommonModule, FormsModule, ConfirmActionDialogComponent, DeploymentActionsComponent],
+  imports: [CommonModule, FormsModule, RouterLink, ConfirmActionDialogComponent, DeploymentActionsComponent],
   templateUrl: './dashboard.component.html',
   styleUrl: './dashboard.component.scss'
 })

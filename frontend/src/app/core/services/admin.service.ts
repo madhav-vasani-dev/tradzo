@@ -75,11 +75,26 @@ export class AdminService {
   private async backend<T = any>(path: string, method = 'GET', body?: unknown): Promise<T> {
     const { BACKEND_BASE_URL } = await import('../config');
     const token = await this.auth.currentUser?.getIdToken();
-    const response = await fetch(`${BACKEND_BASE_URL}${path}`, {
-      method,
-      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
+    // Give up after 30 s so a stalled server shows an error instead of an endless "Loading…".
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 30000);
+    let response: Response;
+    try {
+      response = await fetch(`${BACKEND_BASE_URL}${path}`, {
+        method,
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: ctrl.signal,
+      });
+    } catch (err: any) {
+      throw new Error(err?.name === 'AbortError'
+        ? (method === 'GET'
+            ? 'The server took too long to respond. Please try again.'
+            : 'The server is taking long to answer. The action may still complete: refresh in a minute to check before trying again.')
+        : 'Could not reach the server. Check your connection and try again.');
+    } finally {
+      clearTimeout(timer);
+    }
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
       const d = data?.detail;

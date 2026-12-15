@@ -101,23 +101,23 @@
           <tbody>
             @for (u of users; track u.id) {
               <tr>
-                <td><div style="font-weight:600">{{ u.username || '—' }} @if (u.isAdmin) { <span class="cc-tag muted">admin</span> }</div>
+                <td data-label="User"><div style="font-weight:600">{{ u.username || '—' }} @if (u.isAdmin) { <span class="cc-tag muted">admin</span> }</div>
                   <div class="cc-note">{{ u.email }}</div></td>
-                <td><span class="cc-tag" [class.live]="u.live" [class.sim]="!u.live">{{ u.live ? 'LIVE' : 'SIM' }}</span></td>
-                <td>
+                <td data-label="Mode"><span class="cc-tag" [class.live]="u.live" [class.sim]="!u.live">{{ u.live ? 'LIVE' : 'SIM' }}</span></td>
+                <td data-label="Broker accounts">
                   @for (a of u.accounts; track a.id) {
                     <div class="cc-small"><span class="cc-dot" [class.ok]="a.state === 'ready'" [class.warn]="a.state === 'expired'" [class.err]="a.state === 'login_failed' || a.state === 'disconnected'"></span>
                       {{ a.broker | titlecase }} @if (a.reason) { · <span class="cc-muted">{{ a.reason }}</span> }</div>
                   } @empty { <span class="cc-muted cc-small">None</span> }
                 </td>
-                <td>
+                <td data-label="Deployments">
                   @for (d of u.deployments; track d.id) {
                     <div class="cc-small">{{ d.strategyName }} · <span [class.cc-err]="d.locked" class="cc-muted">{{ d.locked ? 'locked' : d.status }}</span></div>
                   } @empty { <span class="cc-muted cc-small">None</span> }
                 </td>
-                <td [class.cc-ok]="u.pnlToday > 0" [class.cc-err]="u.pnlToday < 0" [class.cc-muted]="!u.pnlToday">{{ money(u.pnlToday) }}</td>
-                <td class="cc-muted">{{ dayTime(u.lastActivityAt) }}</td>
-                <td><button type="button" class="cc-link" (click)="openUser(u.id)">Open</button></td>
+                <td data-label="P&amp;L today" [class.cc-ok]="u.pnlToday > 0" [class.cc-err]="u.pnlToday < 0" [class.cc-muted]="!u.pnlToday">{{ money(u.pnlToday) }}</td>
+                <td data-label="Last activity" class="cc-muted">{{ dayTime(u.lastActivityAt) }}</td>
+                <td data-label=""><button type="button" class="cc-link" (click)="openUser(u.id)">Open</button></td>
               </tr>
             } @empty { <tr><td colspan="7" class="cc-empty">No users match.</td></tr> }
           </tbody>
@@ -149,18 +149,18 @@
           <tbody>
             @for (d of deployments; track d.id) {
               <tr>
-                <td><button type="button" class="cc-link" style="text-decoration:none;color:#E2E8F0;font-weight:600" (click)="openUser(d.userId)">{{ userName(d.userId) }}</button></td>
-                <td>{{ d.strategyName }}</td>
-                <td class="cc-small"><span class="cc-dot" [class.ok]="d.account.state === 'ready'" [class.warn]="d.account.state === 'expired'" [class.err]="d.account.state !== 'ready' && d.account.state !== 'expired'"></span>
+                <td data-label="User"><button type="button" class="cc-link" style="text-decoration:none;color:#E2E8F0;font-weight:600" (click)="openUser(d.userId)">{{ userName(d.userId) }}</button></td>
+                <td data-label="Strategy">{{ d.strategyName }}</td>
+                <td data-label="Broker account" class="cc-small"><span class="cc-dot" [class.ok]="d.account.state === 'ready'" [class.warn]="d.account.state === 'expired'" [class.err]="d.account.state !== 'ready' && d.account.state !== 'expired'"></span>
                   {{ d.brokerName | titlecase }} · {{ d.account.label || '—' }}
                   @if (d.account.reason) { <div class="cc-muted">{{ d.account.reason }}</div> }</td>
-                <td class="cc-small" [class]="statusClass(d)">{{ statusLabel(d) }}
+                <td data-label="Status" class="cc-small" [class]="statusClass(d)">{{ statusLabel(d) }}
                   @if (d.state.locked && d.lockedReason) { <div class="cc-muted">{{ d.lockedReason }}</div> }</td>
-                <td class="cc-small" [class.cc-warn]="d.noStocksSelected">{{ sizeLabel(d) }}</td>
-                <td class="cc-small" [class]="d.precheck ? severityClass(d.precheck.severity) : 'cc-muted'" [title]="d.precheck?.message || ''">
+                <td data-label="Size" class="cc-small" [class.cc-warn]="d.noStocksSelected">{{ sizeLabel(d) }}</td>
+                <td data-label="Pre-check today" class="cc-small" [class]="d.precheck ? severityClass(d.precheck.severity) : 'cc-muted'" [title]="d.precheck?.message || ''">
                   {{ d.precheck ? time(d.precheck.createdAt) + ' · ' + (d.precheck.type === 'token_invalid' ? 'problem' : 'ready') : '—' }}</td>
-                <td class="cc-small">{{ d.tradesToday }} · <span [class.cc-ok]="d.pnlToday > 0" [class.cc-err]="d.pnlToday < 0">{{ money(d.pnlToday) }}</span></td>
-                <td><app-deployment-actions [deployment]="asDeployment(d)" [state]="d.state" [admin]="true" layout="row" [hideNotes]="true"
+                <td data-label="Today" class="cc-small">{{ d.tradesToday }} · <span [class.cc-ok]="d.pnlToday > 0" [class.cc-err]="d.pnlToday < 0">{{ money(d.pnlToday) }}</span></td>
+                <td data-label="Actions"><app-deployment-actions [deployment]="asDeployment(d)" [state]="d.state" [admin]="true" layout="row" [hideNotes]="true"
                       (changed)="onActionDone()" (failed)="onActionFailed($event)"></app-deployment-actions></td>
               </tr>
             } @empty { <tr><td colspan="8" class="cc-empty">No deployments match.</td></tr> }
@@ -177,7 +177,7 @@
           <thead><tr><th scope="col" style="width:10%">Time</th><th scope="col" style="width:16%">Type</th><th scope="col" style="width:74%">Message</th></tr></thead>
           <tbody>
             @for (e of data.events; track e.id) {
-              <tr><td class="cc-muted">{{ time(e.createdAt) }}</td><td [class]="severityClass(e.severity)">{{ e.type }}</td><td>{{ e.message }}</td></tr>
+              <tr><td data-label="Time" class="cc-muted">{{ time(e.createdAt) }}</td><td data-label="Type" [class]="severityClass(e.severity)">{{ e.type }}</td><td data-label="Message">{{ e.message }}</td></tr>
             } @empty { <tr><td colspan="3" class="cc-empty">No system events today.</td></tr> }
           </tbody>
         </table>

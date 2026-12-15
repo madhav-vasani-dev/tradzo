@@ -76,14 +76,14 @@
           <tbody>
             @for (p of data.positions; track p['id']) {
               <tr>
-                <td>{{ p['symbol'] }} @if (p['isPaper']) { <span class="cc-tag muted">paper</span> }</td>
-                <td>{{ p['side'] || (p['optionType'] ? 'SELL' : '—') }}</td>
-                <td>{{ p['quantity'] }}</td>
-                <td>{{ p['entryPrice'] ?? '—' }}</td>
-                <td>{{ p['exitPrice'] ?? p['ltp'] ?? '—' }}</td>
-                <td [class.cc-ok]="(posPnl(p) ?? 0) > 0" [class.cc-err]="(posPnl(p) ?? 0) < 0">{{ money(posPnl(p)) }}</td>
-                <td class="cc-small">{{ p['status'] }}@if (p['exitReason']) { · {{ p['exitReason'] }} }</td>
-                <td class="cc-small cc-muted">{{ dateTime(p['entryAt']) }}</td>
+                <td data-label="Symbol">{{ p['symbol'] }} @if (p['isPaper']) { <span class="cc-tag muted">paper</span> }</td>
+                <td data-label="Side">{{ p['side'] || (p['optionType'] ? 'SELL' : '—') }}</td>
+                <td data-label="Qty">{{ p['quantity'] }}</td>
+                <td data-label="Entry">{{ p['entryPrice'] ?? '—' }}</td>
+                <td data-label="LTP / exit">{{ p['exitPrice'] ?? p['ltp'] ?? '—' }}</td>
+                <td data-label="P&amp;L" [class.cc-ok]="(posPnl(p) ?? 0) > 0" [class.cc-err]="(posPnl(p) ?? 0) < 0">{{ money(posPnl(p)) }}</td>
+                <td data-label="Status" class="cc-small">{{ p['status'] }}@if (p['exitReason']) { · {{ p['exitReason'] }} }</td>
+                <td data-label="Entered" class="cc-small cc-muted">{{ dateTime(p['entryAt']) }}</td>
               </tr>
             } @empty { <tr><td colspan="8" class="cc-empty">No positions today.</td></tr> }
           </tbody>

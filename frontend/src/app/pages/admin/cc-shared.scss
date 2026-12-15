@@ -33,3 +33,40 @@
 .cc-link { color: #00C2E8; background: none; border: none; padding: 0; font: inherit; cursor: pointer; text-decoration: underline; }
 .cc-error-banner { color: #F87171; background: rgba(239,68,68,0.08); border: 1px solid rgba(239,68,68,0.25); border-radius: 10px; padding: 0.6rem 0.9rem; font-size: 0.85rem; }
 .cc-empty { color: #8B95B0; font-size: 0.85rem; padding: 0.5rem 0; }
+
+// ── Phones ────────────────────────────────────────────────────────────────────
+// Nothing on these pages may stretch the page wider than the screen: on Android Chrome that
+// zooms the whole page out (and used to break the header's menu button).
+.cc-card, .cc-table-wrap, .cc-page > * { min-width: 0; max-width: 100%; }
+
+@media (max-width: 767px) {
+  .cc-page { padding: 1rem 0.75rem 2rem; gap: 1rem; }
+  .cc-title { font-size: 1.4rem; }
+  .cc-card { padding: 0.9rem; }
+  .cc-head { align-items: flex-start; }
+  .cc-pills { width: 100%; }
+  .cc-pill { flex: 1 1 100%; flex-wrap: wrap; }
+  .cc-input, .cc-select { flex: 1 1 140px; min-width: 0; }
+
+  // Tables become one card per row; each cell shows its column name (data-label).
+  .cc-table-wrap { overflow-x: visible; }
+  .cc-table { min-width: 0 !important; }
+  .cc-table thead { display: none; }
+  .cc-table, .cc-table tbody, .cc-table tr, .cc-table td { display: block; width: 100% !important; }
+  .cc-table tr { background: rgba(255,255,255,0.025); border: 1px solid rgba(255,255,255,0.08); border-radius: 10px;
+                 padding: 0.6rem 0.75rem; margin-bottom: 0.6rem; }
+  .cc-table tbody tr:last-child td, .cc-table td { border-bottom: none; }
+  .cc-table td { padding: 0.3rem 0; display: flex; justify-content: space-between; align-items: flex-start;
+                 gap: 0.75rem; text-align: right; overflow-wrap: anywhere; }
+  .cc-table td::before { content: attr(data-label); flex: 0 0 auto; max-width: 45%; text-align: left;
+                         color: #8B95B0; font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.05em; padding-top: 2px; }
+  .cc-table td[data-label=""]::before { content: none; }
+  // First cell is the row's title (user / symbol / source)
+  .cc-table td:first-child { display: block; text-align: left; font-size: 0.95rem; padding-bottom: 0.4rem; }
+  .cc-table td:first-child::before { content: none; }
+  // Action cells: buttons full width under the row
+  .cc-table td[data-label="Actions"], .cc-table td[data-label=""] { display: block; text-align: left; padding-top: 0.5rem; }
+  .cc-table td[data-label="Actions"]::before { display: block; margin-bottom: 0.4rem; max-width: none; }
+  .cc-table td[colspan] { text-align: left; }
+  .cc-table td[colspan]::before { content: none; }
+}
