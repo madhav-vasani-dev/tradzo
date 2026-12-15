@@ -138,8 +138,36 @@ def _to_dt(value) -> datetime:
     return datetime.now(IST)
 
 
+_TOKEN_TTL_OK = 60.0       # a resolved token is reused this long (tokens last a day)
+_TOKEN_TTL_NONE = 20.0     # "no token" is remembered briefly, so a fix is picked up fast
+_token_memo: dict = {"at": 0.0, "token": None}
+
+
+def invalidate_token_cache() -> None:
+    """Forget the cached market-data token (a source or broker token just changed)."""
+    _token_memo["at"] = 0.0
+
+
 def _get_market_data_token() -> str | None:
-    """Return the token to use for market data, app-wide.
+    """The app-wide market-data token, cached in memory.
+
+    Every price request calls this (live P&L for each open position every cycle, VWAP checks,
+    option chains). Uncached, each call cost several Firestore reads — and with no working
+    Upstox token it scanned every broker account — which exhausted Firestore's daily read
+    quota on 15 Dec 2026. Results are now reused for up to a minute.
+    """
+    import time as _t
+    age = _t.monotonic() - _token_memo["at"]
+    ttl = _TOKEN_TTL_OK if _token_memo["token"] else _TOKEN_TTL_NONE
+    if _token_memo["at"] and age < ttl:
+        return _token_memo["token"]
+    token = _resolve_market_data_token()
+    _token_memo.update(at=_t.monotonic(), token=token)
+    return token
+
+
+def _resolve_market_data_token() -> str | None:
+    """Return the token to use for market data, app-wide (uncached — use _get_market_data_token).
 
     1. The admin's ordered market-data sources (Analytics tokens / Upstox accounts), with
        automatic failover — see services/market_data_sources.py.

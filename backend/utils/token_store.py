@@ -38,6 +38,7 @@ def save_tokens(account_id: str, tokens: dict) -> None:
     """Encrypt and persist the token bundle to Firestore."""
     ciphertext = _get_fernet().encrypt(json.dumps(tokens).encode()).decode()
     firebase_service.set_broker_token(account_id, ciphertext)
+    _invalidate_market_token()
 
 
 def get_tokens(account_id: str) -> Optional[dict]:
@@ -60,6 +61,16 @@ def get_tokens(account_id: str) -> Optional[dict]:
 
 def delete_tokens(account_id: str) -> None:
     firebase_service.delete_broker_token(account_id)
+    _invalidate_market_token()
+
+
+def _invalidate_market_token() -> None:
+    """A broker token changed: let the market-data token be looked up again."""
+    try:
+        from services import market_data_service
+        market_data_service.invalidate_token_cache()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _read_legacy(account_id: str) -> Optional[dict]:

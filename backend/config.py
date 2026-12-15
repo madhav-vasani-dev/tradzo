@@ -133,7 +133,7 @@ class Settings(BaseSettings):
     # Live market data feed (websocket) — drives live mark-to-market P&L on open positions.
     enable_live_feed: bool = True
     # How often the in-memory LTP cache is flushed to Firestore position docs.
-    live_pnl_write_interval_seconds: float = 5.0
+    live_pnl_write_interval_seconds: float = 15.0   # each write is also a read for every open dashboard
 
     # Google Drive — used by seasonality analysis to store/retrieve 1-min OHLCV CSVs.
     # Share the Drive folder with the service-account email for write access.

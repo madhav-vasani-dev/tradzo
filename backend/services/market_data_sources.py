@@ -76,6 +76,11 @@ def invalidate() -> None:
         _cache["at"] = 0.0
         _settings_cache["at"] = 0.0
     _token_cache.clear()
+    try:
+        from services import market_data_service
+        market_data_service.invalidate_token_cache()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 # ── settings ──────────────────────────────────────────────────────────────────

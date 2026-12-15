@@ -189,6 +189,22 @@ def get_positions_for_date(date_str: str) -> list[dict]:
     return [{"id": d.id, **d.to_dict()} for d in docs]
 
 
+def get_active_positions_for_date(date_str: str) -> list[dict]:
+    """Positions of the date that still need work: open, closing or entry pending.
+
+    Same index as get_exitable_positions_for_date. Use it instead of get_positions_for_date
+    in anything that runs every minute: closed positions add reads and are not needed there.
+    """
+    docs = (
+        get_db()
+        .collection("positions")
+        .where(filter=FieldFilter("date", "==", date_str))
+        .where(filter=FieldFilter("status", "in", ["open", CLOSING_STATUS, "entry_pending"]))
+        .stream()
+    )
+    return [{"id": d.id, **d.to_dict()} for d in docs]
+
+
 def get_user_positions_for_date(user_id: str, date_str: str) -> list[dict]:
     """Return all positions for a specific user on a given date."""
     docs = (

@@ -195,7 +195,8 @@ def _apply_subscriptions(positions: list[dict]) -> set[str]:
 
 def refresh_subscriptions() -> set[str]:
     """Recompute the instrument set from today's open positions."""
-    positions = _open_positions()
+    refresh_positions_now()
+    positions = _cached_open_positions()
     return _wanted if positions is None else _apply_subscriptions(positions)
 
 
@@ -236,7 +237,7 @@ async def _feed_session() -> None:
 
     uri = await _authorize_feed()
     if not uri:
-        return
+        return False
 
     async with websockets.connect(uri, max_size=None, ping_interval=20) as ws:
         _subscribed = set()
@@ -278,11 +279,17 @@ async def run_upstox_feed() -> None:
     backoff = 2
     while not _stopping:
         try:
-            refresh_subscriptions()
+            positions = _cached_open_positions()      # at most one Firestore read a minute
+            if positions is not None:
+                _apply_subscriptions(positions)
             if not _wanted:
                 await asyncio.sleep(30)  # nothing open — don't hold a socket open
                 continue
-            await _feed_session()
+            if await _feed_session() is False:
+                # No market-data token: retrying every 2 s used to re-read positions and the
+                # token each time, all day. Wait instead; prices fall back to REST meanwhile.
+                await asyncio.sleep(NO_TOKEN_RETRY_SECONDS)
+                continue
             backoff = 2
         except asyncio.CancelledError:
             raise
@@ -330,9 +337,7 @@ async def mark_open_positions() -> dict:
     Also re-points the websocket subscription, so one Firestore read per cycle serves
     both jobs. Returns {"marked": n, "open": n}.
     """
-    from services import position_service
-
-    positions = _open_positions()
+    positions = _cached_open_positions()
     if positions is None:
         return {"marked": 0, "open": 0}
     _apply_subscriptions(positions)
@@ -367,11 +372,14 @@ async def mark_open_positions() -> dict:
             updates["ltpInr"] = round(ltp * usd_inr, 2)
             updates["unrealizedPnlInr"] = round(pnl * usd_inr, 2)
 
-        # Skip no-op writes — the UI streams these docs and Firestore bills per write.
-        if pos.get("unrealizedPnl") is not None and abs(float(pos["unrealizedPnl"]) - pnl) < 0.005:
+        # Skip small changes: every write is billed, and is also a read for each dashboard
+        # streaming this position. A mark moves the shown P&L only when it changes by ₹1+.
+        if pos.get("unrealizedPnl") is not None and abs(float(pos["unrealizedPnl"]) - pnl) < PNL_WRITE_MIN_CHANGE:
             continue
         try:
+            from services import position_service
             position_service.update_position(pos["id"], updates)
+            pos.update(updates)                       # keep the cached copy in step
             marked += 1
         except Exception as exc:  # noqa: BLE001
             log.warning("Live P&L write failed for position %s: %s", pos.get("id"), exc)
@@ -382,6 +390,32 @@ async def mark_open_positions() -> dict:
 # Nothing is open for most of the day; back off so the idle loop isn't querying
 # Firestore every few seconds around the clock.
 IDLE_INTERVAL_SECONDS = 30.0
+
+NO_TOKEN_RETRY_SECONDS = 60.0
+PNL_WRITE_MIN_CHANGE = 1.0          # ₹: smaller moves aren't written
+POSITIONS_REFRESH_SECONDS = 60.0    # re-read the open-position list at most this often
+_positions_memo: dict = {"at": 0.0, "rows": None}
+
+
+def _cached_open_positions() -> list[dict] | None:
+    """Today's open positions, re-read from Firestore at most once a minute.
+
+    The marking loop runs every few seconds; reading every open position each cycle was a
+    large share of the daily read quota. Entries and exits call refresh_positions_now(),
+    so new or closed positions show up straight away.
+    """
+    import time as _t
+    if _positions_memo["rows"] is not None and _t.monotonic() - _positions_memo["at"] < POSITIONS_REFRESH_SECONDS:
+        return _positions_memo["rows"]
+    rows = _open_positions()
+    if rows is not None:
+        _positions_memo.update(at=_t.monotonic(), rows=rows)
+    return rows
+
+
+def refresh_positions_now() -> None:
+    """Forget the cached open-position list (a position was just opened or closed)."""
+    _positions_memo["at"] = 0.0
 
 
 async def run_live_pnl() -> None:

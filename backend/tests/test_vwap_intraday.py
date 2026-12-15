@@ -266,6 +266,8 @@ class Store:
         monkeypatch.setattr(position_service, "claim_position_for_exit", claim)
         monkeypatch.setattr(position_service, "release_position_claim", release)
         monkeypatch.setattr(position_service, "get_positions_for_date", by_date)
+        monkeypatch.setattr(position_service, "get_active_positions_for_date",
+                            lambda d: [p for p in by_date(d) if p["status"] in ("open", "closing", vx.PENDING)])
         monkeypatch.setattr(position_service, "get_exitable_positions_for_date",
                             lambda d: [p for p in by_date(d) if p["status"] in ("open", "closing")])
         monkeypatch.setattr(position_service, "get_open_positions_for_user_strategy",

@@ -39,10 +39,46 @@ def _stream(col: str, *filters) -> list[dict]:
     return [{**(d.to_dict() or {}), "id": d.id} for d in q.stream()]
 
 
-def _logs_today(today: str) -> list[dict]:
-    logs = _stream("activityLogs", FieldFilter("date", "==", today))
-    logs.sort(key=lambda l: l.get("createdAt") or "", reverse=True)
-    return logs
+def _newest_first(logs: list[dict]) -> list[dict]:
+    return sorted(logs, key=lambda l: str(l.get("createdAt") or ""), reverse=True)
+
+
+def _logs(today: str, *filters, limit: int = 300) -> list[dict]:
+    """Today's activity-log entries matching `filters`, newest first, at most `limit` read.
+
+    The overview used to read the whole day's log on every refresh (thousands of documents);
+    each query here reads only what the page shows.
+    """
+    base = firebase_service.get_db().collection("activityLogs").where(filter=FieldFilter("date", "==", today))
+    q = base
+    for f in filters:
+        q = q.where(filter=f)
+    try:
+        return _newest_first([{**(d.to_dict() or {}), "id": d.id} for d in q.limit(limit).stream()])
+    except Exception as exc:  # noqa: BLE001 — e.g. Firestore wants a composite index for this filter
+        log.warning("Filtered log query failed (%s); using a capped read of today's log instead.", exc)
+        rows = [{**(d.to_dict() or {}), "id": d.id} for d in base.limit(1000).stream()]
+        return _newest_first([r for r in rows if all(_matches(r, f) for f in filters)])[:limit]
+
+
+def _matches(row: dict, f) -> bool:
+    field, op, value = getattr(f, "field_path", None), getattr(f, "op_string", "=="), getattr(f, "value", None)
+    if op == "in":
+        return row.get(field) in (value or [])
+    return row.get(field) == value
+
+
+def _count(today: str, *filters) -> int:
+    """Count of today's log entries matching `filters` (a count query: ~1 read per 1000 entries)."""
+    q = firebase_service.get_db().collection("activityLogs").where(filter=FieldFilter("date", "==", today))
+    for f in filters:
+        q = q.where(filter=f)
+    try:
+        res = q.count(alias="n").get()
+        return int(res[0][0].value)
+    except Exception as exc:  # noqa: BLE001 — older SDK / emulator: fall back to a capped read
+        log.debug("Count query unavailable (%s); counting a capped read instead.", exc)
+        return sum(1 for _ in q.limit(1000).stream())
 
 
 def account_health(acc: dict) -> dict:
@@ -164,7 +200,11 @@ def overview() -> dict:
     except Exception as exc:  # noqa: BLE001
         log.warning("Stale positions unavailable: %s", exc)
         stale = []
-    logs = _logs_today(today)
+    system_logs = _logs(today, FieldFilter("userId", "==", None), limit=150)
+    precheck_logs = _logs(today, FieldFilter("type", "in", list(PRECHECK_TYPES)), limit=500)
+    order_logs = _logs(today, FieldFilter("type", "in", ["order_placed", "order_failed", "deployment_action",
+                                                          "square_off"]), limit=300)
+    user_logs = _newest_first(precheck_logs + order_logs)
 
     by_dep, stale_by_dep = defaultdict(list), defaultdict(list)
     for p in positions:
@@ -172,19 +212,18 @@ def overview() -> dict:
     for p in stale:
         stale_by_dep[p.get("userStrategyId")].append(p)
     prechecks = {}
-    for l in logs:                                   # newest first: keep the first per (user, strategy)
-        if l.get("type") in PRECHECK_TYPES and l.get("userId"):
+    for l in precheck_logs:                          # newest first: keep the first per (user, strategy)
+        if l.get("userId"):
             prechecks.setdefault((l.get("userId"), l.get("strategyId")), l)
 
     dep_rows = _deployment_rows(deps, by_dep, stale_by_dep, prechecks, accounts)
-    system_logs = [l for l in logs if not l.get("userId")]
     md_token, md_active = market_data_sources.get_token()
 
     user_rows = []
     for u in users:
         mine = [r for r in dep_rows if r.get("userId") == u["id"]]
         accs = [a for a in accounts_list if a.get("userId") == u["id"]]
-        last = next((l for l in logs if l.get("userId") == u["id"]), None)
+        last = next((l for l in user_logs if l.get("userId") == u["id"]), None)
         user_rows.append({
             "id": u["id"], "username": u.get("username"), "email": u.get("email"),
             "isAdmin": bool(u.get("isAdmin") or u.get("isSuperUser")),
@@ -208,9 +247,9 @@ def overview() -> dict:
         "deployments": len(dep_rows), "deploymentsOn": len(dep_on),
         "deploymentsPaused": sum(1 for r in dep_rows if r.get("status") == "paused"),
         "deploymentsLocked": sum(1 for r in dep_rows if r["state"]["locked"]),
-        "ordersPlaced": sum(1 for l in logs if l.get("type") == "order_placed"),
-        "ordersFailed": sum(1 for l in logs if l.get("type") in ORDER_FAIL_TYPES and l.get("userId")),
-        "entriesSkipped": sum(1 for l in logs if l.get("type") in SKIP_TYPES),
+        "ordersPlaced": _count(today, FieldFilter("type", "==", "order_placed")),
+        "ordersFailed": _count(today, FieldFilter("type", "==", "order_failed")),
+        "entriesSkipped": _count(today, FieldFilter("type", "in", list(SKIP_TYPES))),
         "openPositions": len(open_pos), "openLive": sum(1 for p in open_pos if not p.get("isPaper")),
         "pnlLive": round(live_pnl, 2), "pnlPaper": round(paper_pnl, 2),
     }
@@ -248,17 +287,18 @@ def user_detail(uid: str) -> dict:
         stale = [p for p in position_service.get_stale_open_positions(today) if p.get("userId") == uid]
     except Exception:  # noqa: BLE001
         stale = []
-    logs = _logs_today(today)
+    own = _logs(today, FieldFilter("userId", "==", uid), limit=200)
+    system_errors = _logs(today, FieldFilter("userId", "==", None), FieldFilter("severity", "==", "error"), limit=30)
     by_dep, stale_by_dep = defaultdict(list), defaultdict(list)
     for p in positions:
         by_dep[p.get("userStrategyId")].append(p)
     for p in stale:
         stale_by_dep[p.get("userStrategyId")].append(p)
     prechecks = {}
-    for l in logs:
-        if l.get("type") in PRECHECK_TYPES and l.get("userId") == uid:
+    for l in own:
+        if l.get("type") in PRECHECK_TYPES:
             prechecks.setdefault((uid, l.get("strategyId")), l)
-    mine = [l for l in logs if l.get("userId") == uid or (not l.get("userId") and l.get("severity") == "error")]
+    mine = _newest_first(own + system_errors)
     return {
         "user": {"id": u["id"], "username": u.get("username"), "email": u.get("email"),
                  "isAdmin": bool(u.get("isAdmin") or u.get("isSuperUser")), "hasUidField": bool(u.get("uid")),

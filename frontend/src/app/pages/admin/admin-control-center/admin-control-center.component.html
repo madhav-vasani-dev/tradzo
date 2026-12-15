@@ -18,6 +18,7 @@
         <span class="cc-dot" [class.ok]="data?.schedule?.running" [class.err]="data && !data.schedule.running"></span>
         Scheduler: <b>{{ data?.schedule?.running ? 'running' : 'not running' }}</b>
       </span>
+      @if (updatedLabel) { <span class="cc-note">Updated {{ updatedLabel }}</span> }
       <button type="button" class="cc-btn" [disabled]="loading" (click)="load()">{{ loading ? 'Loading…' : 'Refresh' }}</button>
     </div>
   </div>

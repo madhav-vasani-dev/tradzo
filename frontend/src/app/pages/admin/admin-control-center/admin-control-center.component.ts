@@ -51,10 +51,9 @@ export class AdminControlCenterComponent implements OnInit, OnDestroy {
   private timer?: ReturnType<typeof setInterval>;
 
   ngOnInit() {
+    // Loads once; the Refresh button reloads. No timer: a page left open (or a PWA in the
+    // background) must not keep spending Firestore reads.
     this.load();
-    // Each refresh reads today's whole activity log: keep it to once a minute, and only
-    // while the tab is visible.
-    this.timer = setInterval(() => { if (!document.hidden) this.load(true); }, 60000);
   }
 
   ngOnDestroy() { if (this.timer) clearInterval(this.timer); }
@@ -193,6 +192,10 @@ export class AdminControlCenterComponent implements OnInit, OnDestroy {
   asDeployment(d: AdminDeploymentRow): UserStrategy { return d as unknown as UserStrategy; }
 
   onActionDone() { this.load(true); }
+
+  get updatedLabel(): string {
+    return this.lastLoaded ? this.lastLoaded.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: false }) : '';
+  }
   onActionFailed(err: Error) { this.error = err.message; }
 
   severityClass(s: string): string { return s === 'error' ? 'cc-err' : s === 'warning' ? 'cc-warn' : 'cc-ok'; }

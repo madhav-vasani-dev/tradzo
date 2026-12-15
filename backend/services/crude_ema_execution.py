@@ -92,6 +92,12 @@ def _positions_today(today: str) -> list[dict]:
     return [p for p in position_service.get_positions_for_date(today) if p.get("strategyCode") == CODE]
 
 
+def _active_positions_today(today: str) -> list[dict]:
+    """Open / closing / pending Crude 12.26 positions only — for the every-minute sync, which
+    used to read every position of the day (all strategies) each minute until midnight."""
+    return [p for p in position_service.get_active_positions_for_date(today) if p.get("strategyCode") == CODE]
+
+
 def _deployments() -> list[dict]:
     out, seen = [], set()
     for status in ELIGIBLE_STATUSES:
@@ -759,7 +765,7 @@ async def sync(now: datetime | None = None) -> dict:
     if minute.time() < ce.ENTRY_FIRST_CLOSE or _sync_quiet(minute):
         return {"status": "quiet"}
     today = minute.strftime("%Y-%m-%d")
-    todays = _positions_today(today)
+    todays = _active_positions_today(today)
     open_pos = [p for p in todays if p.get("status") == "open"]
     pending = [p for p in todays if p.get("status") == PENDING]
     if not open_pos and not pending:
@@ -768,7 +774,7 @@ async def sync(now: datetime | None = None) -> dict:
     users = ex._users_by_id()
     if pending:
         await _reconcile_pending(pending, accounts)
-        todays = _positions_today(today)
+        todays = _active_positions_today(today)
         open_pos = [p for p in todays if p.get("status") == "open"]
 
     done = {"sl_hit": 0, "sl_replaced": 0, "exits": 0}

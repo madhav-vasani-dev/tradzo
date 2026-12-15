@@ -71,6 +71,13 @@ def _positions_today(today: str) -> list[dict]:
     return [p for p in position_service.get_positions_for_date(today) if p.get("strategyCode") == VWAP_CODE]
 
 
+def _active_positions_today(today: str) -> list[dict]:
+    """Only today's open / closing / pending VWAP positions — enough for the in-between
+    minutes, which just retry failed exits. Reading every position of the day each minute
+    (closed ones included) was a steady drain on the Firestore read quota."""
+    return [p for p in position_service.get_active_positions_for_date(today) if p.get("strategyCode") == VWAP_CODE]
+
+
 def _deployments() -> list[dict]:
     out, seen = [], set()
     for status in ELIGIBLE_STATUSES:
@@ -506,7 +513,9 @@ async def run_checkpoint(now: datetime | None = None) -> dict:
     today = minute.strftime("%Y-%m-%d")
     t0 = _time.monotonic()
 
-    todays = _positions_today(today)
+    # The full day's list is only needed on 15-minute closes (entries check what was already
+    # traded); other minutes only retry failed exits.
+    todays = _positions_today(today) if fifteen else _active_positions_today(today)
     # Exits are decided on 15-minute closes only; other minutes just finish a failed exit.
     open_pos = [p for p in todays if p.get("status") == "open" and (fifteen or p.get("pendingExitReason"))]
     want_entries = fifteen and trading_enabled() and vw.is_entry_candle(vw.bucket_start(minute))

@@ -38,3 +38,16 @@ except Exception:  # noqa: BLE001
     _stub("google.cloud")
     _stub("google.cloud.firestore_v1", transactional=lambda f: f, Transaction=object)
     _stub("google.cloud.firestore_v1.base_query", FieldFilter=_FF)
+
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _reset_read_caches():
+    """In-memory caches that cut Firestore reads must not leak between tests."""
+    from services import live_feed_service, market_data_service
+    market_data_service.invalidate_token_cache()
+    live_feed_service.refresh_positions_now()
+    live_feed_service._positions_memo["rows"] = None
+    yield
