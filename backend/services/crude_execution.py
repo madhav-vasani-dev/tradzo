@@ -101,13 +101,10 @@ def pre_entry_check_crude() -> dict:
     try:
         if not deployments:
             raise _NothingDeployed()
-        try:
-            decision = run_sync(mcx_market_data.decide_basis())
-        except mcx_market_data.NoTradeToday:
-            raise
-        except Exception:  # noqa: BLE001 — no Upstox data: use a Kotak account's data instead
-            decision = run_sync(mcx_market_data.decide_basis(
-                kotak_handle=_first_kotak_handle(deployments, accounts)))
+        # Kotak data first (a deployed Kotak user's session, else any connected Kotak account),
+        # Upstox only if no Kotak account works — decide_basis handles the fallback.
+        decision = run_sync(mcx_market_data.decide_basis(
+            kotak_handle=_first_kotak_handle(deployments, accounts)))
         ex._log("pre_entry_check", "Crude contracts today: " + mcx_market_data.describe_decision(decision),
                 "info", date_str=today, metadata={"crudeBasis": decision.get("basis")})
     except mcx_market_data.NoTradeToday as exc:
@@ -328,6 +325,11 @@ async def execute_crude_entry(entry: str | None = None) -> dict:
     for i in staged:
         if i["broker"] == "kotak" and not i["paper"]:
             kotak_accounts.setdefault(i["dep"]["brokerAccountId"], i["access_token"])
+    # Market data comes from Kotak (a staged Kotak user's session, else any connected Kotak
+    # account); Upstox market data is only the fallback.
+    data_handle = next(iter(kotak_accounts.values()), None) or await mcx_market_data.kotak_data_handle()
+    if not data_handle:
+        log.warning("Crude entry: no logged-in Kotak account for market data — using Upstox.")
     if need_upstox:
         try:
             await mcx_market_data.upstox_instruments()   # warm before the snapshot window
@@ -338,7 +340,7 @@ async def execute_crude_entry(entry: str | None = None) -> dict:
     decision = mcx_market_data.cached_decision()
     if decision is None:
         try:
-            decision = await mcx_market_data.decide_basis(kotak_handle=next(iter(kotak_accounts.values()), None))
+            decision = await mcx_market_data.decide_basis(kotak_handle=data_handle)
         except mcx_market_data.NoTradeToday as exc:
             log.info("Crude entry: %s", exc)
             ex._log("entry_skipped", f"Crude Oil Mini: {exc}", "info", date_str=today)
@@ -361,10 +363,12 @@ async def execute_crude_entry(entry: str | None = None) -> dict:
             return None, exc
 
     tasks = {}
-    if need_upstox:
+    if need_upstox or not data_handle:              # Upstox: fallback only (runs in parallel)
         tasks["upstox"] = _safe(mcx_market_data.upstox_snapshot(basis=basis))
     for acc_id, handle in kotak_accounts.items():
         tasks[f"kotak:{acc_id}"] = _safe(mcx_market_data.kotak_snapshot(handle, basis=basis))
+    if data_handle and data_handle not in kotak_accounts.values():
+        tasks["kotak:data"] = _safe(mcx_market_data.kotak_snapshot(data_handle, basis=basis))
     results = dict(zip(tasks, await asyncio.gather(*tasks.values())))
 
     if any(isinstance(err, mcx_market_data.NoTradeToday) for _, err in results.values()):
@@ -377,9 +381,19 @@ async def execute_crude_entry(entry: str | None = None) -> dict:
         return {"placed": 0, "failed": 0, "skipped": skipped + len(staged), "noTrade": True}
 
     up_snap, up_err = results.get("upstox", (None, None))
-    if need_upstox and up_err:
-        log.error("Crude Upstox snapshot failed: %s", up_err)
-    ref = up_snap or next((r[0] for k, r in results.items() if k.startswith("kotak:") and r[0]), None)
+    kotak_ref = next((r[0] for k, r in results.items() if k.startswith("kotak:") and r[0]), None)
+    if up_err:
+        (log.warning if kotak_ref else log.error)("Crude Upstox snapshot failed: %s", up_err)
+    # The reference (ATM strike, expiry, futures price) is Kotak's whenever Kotak data worked.
+    ref = kotak_ref or up_snap
+    # Upstox / Jainam / paper trade the SAME contracts, mapped to Upstox instrument keys.
+    upstox_snap = up_snap
+    if kotak_ref and need_upstox:
+        upstox_snap = await mcx_market_data.upstox_view_of(kotak_ref)
+        if upstox_snap is None:
+            log.warning("Could not map Kotak's %s %s to Upstox keys — Upstox deployments use Upstox's own "
+                        "snapshot.", kotak_ref.get("expiry"), kotak_ref.get("atm_strike"))
+            upstox_snap = up_snap
     if not ref:
         errs = "; ".join(f"{k}: {v[1]}" for k, v in results.items() if v[1])
         ex._log("entry_error", f"Crude Oil Mini market data unavailable — no entry. {errs}", "error",
@@ -404,16 +418,16 @@ async def execute_crude_entry(entry: str | None = None) -> dict:
     for item in staged:
         broker = item["broker"]
         if item["paper"]:
-            _make_orders(item, up_snap or ref)      # simulated fills off whichever data we have
+            _make_orders(item, upstox_snap or ref)  # simulated fills off the same contracts
             continue
         if broker in ("upstox", "jainam"):
-            if not up_snap:
+            if not upstox_snap:
                 _make_orders(item, ref)
-                _fail_item(item, RuntimeError(f"Upstox MCX market data unavailable: {up_err}"))
+                _fail_item(item, RuntimeError(f"Upstox MCX instruments unavailable: {up_err}"))
                 continue
-            _make_orders(item, up_snap)            # Upstox: quantity in lots (per Upstox docs)
+            _make_orders(item, upstox_snap)        # Upstox: quantity in lots (per Upstox docs)
             if broker == "jainam":
-                async def _j(it=item, sn=up_snap):
+                async def _j(it=item, sn=upstox_snap):
                     try:
                         await _resolve_jainam(it, sn)
                     except Exception as exc:  # noqa: BLE001

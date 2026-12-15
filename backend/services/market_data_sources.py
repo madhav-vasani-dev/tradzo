@@ -132,10 +132,31 @@ def _next_priority() -> int:
     return (max(int(s.get("priority") or 0) for s in srcs) + 1) if srcs else 1
 
 
-def add_analytics_token(name: str, token: str, by: str, expires_at: Optional[datetime] = None) -> dict:
-    token = (token or "").strip()
+def clean_token(token: str) -> str:
+    """The token as Upstox expects it, from whatever was pasted.
+
+    Copying from the Upstox developer page can bring a "Bearer " prefix, surrounding quotes,
+    line breaks, or invisible characters (zero-width spaces, non-breaking spaces). Any of these
+    makes every call fail with 401. A JWT is plain ASCII with no spaces, so keep only that.
+    """
+    t = "".join(ch for ch in (token or "") if 33 <= ord(ch) <= 126)
+    t = t.strip("\"'")
+    if t.lower().startswith("bearer"):
+        t = t[6:]
+    return t
+
+
+def _check_token_shape(token: str) -> None:
     if len(token) < 20:
         raise ValueError("That doesn't look like an Upstox token.")
+    if token.count(".") != 2:
+        raise ValueError("That doesn't look like an Upstox token (expected three parts separated by dots). "
+                         "Copy the whole Analytics token again from the Upstox developer apps page.")
+
+
+def add_analytics_token(name: str, token: str, by: str, expires_at: Optional[datetime] = None) -> dict:
+    token = clean_token(token)
+    _check_token_shape(token)
     ref = _db().collection(COLLECTION).document()
     ref.set({"name": name.strip() or "Analytics token", "type": "analytics_token", "enabled": True,
              "priority": _next_priority(), "expiresAt": expires_at or (_now() + timedelta(days=365)),
@@ -149,9 +170,8 @@ def replace_token(source_id: str, token: str, by: str, expires_at: Optional[date
     src = get_source(source_id)
     if not src or src.get("type") != "analytics_token":
         raise ValueError("Only an Analytics token source has a token to replace.")
-    token = (token or "").strip()
-    if len(token) < 20:
-        raise ValueError("That doesn't look like an Upstox token.")
+    token = clean_token(token)
+    _check_token_shape(token)
     _db().collection(SECRETS).document(source_id).set({"ciphertext": _fernet().encrypt(token.encode()).decode()})
     _db().collection(COLLECTION).document(source_id).update({
         "expiresAt": expires_at or (_now() + timedelta(days=365)), "tokenTail": token[-4:],
@@ -227,7 +247,8 @@ def _resolve(src: dict) -> tuple[Optional[str], Optional[str]]:
         if not snap.exists:
             return None, "token missing"
         try:
-            return _fernet().decrypt((snap.to_dict() or {})["ciphertext"].encode()).decode(), None
+            # clean_token also heals tokens saved before cleaning existed.
+            return clean_token(_fernet().decrypt((snap.to_dict() or {})["ciphertext"].encode()).decode()), None
         except Exception:  # noqa: BLE001
             return None, "token unreadable (encryption key changed?)"
     if src.get("type") == "upstox_account":
@@ -305,16 +326,43 @@ def active_source_id() -> Optional[str]:
     return _last_used["id"] if _last_used["id"] not in (None, "none") else None
 
 
+def describe_upstox_error(status: int, body: str) -> str:
+    """Upstox's own error code and message, plus what usually causes it."""
+    code = msg = ""
+    try:
+        import json
+        errs = (json.loads(body or "{}") or {}).get("errors") or []
+        if errs:
+            code = str(errs[0].get("errorCode") or errs[0].get("error_code") or "")
+            msg = str(errs[0].get("message") or "")
+    except Exception:  # noqa: BLE001
+        msg = (body or "").strip()[:100]
+    text = f"HTTP {status}" + (f" {code}" if code else "") + (f": {msg}" if msg else "")
+    if "1010" in (body or "") or ("cloudflare" in (body or "").lower() and status == 403):
+        hint = "Upstox's firewall blocked the server's request (Cloudflare 1010); retry later or contact Upstox."
+    elif status == 401:
+        hint = ("Upstox rejected the token. Generate a new Analytics token on the Upstox developer apps page "
+                "and replace it here; tokens are also revoked when regenerated.")
+    elif status == 403:
+        hint = "This token isn't allowed to read market quotes."
+    elif status == 429:
+        hint = "Upstox rate limit; it will recover by itself."
+    else:
+        hint = ""
+    return (text + (" — " + hint if hint else ""))[:300]
+
+
 async def _probe(token: str) -> tuple[bool, str, int]:
     t0 = time.monotonic()
     try:
         async with httpx.AsyncClient(timeout=10) as client:
             r = await client.get(PROBE_URL, params={"instrument_key": PROBE_KEY},
-                                 headers={"accept": "application/json", "Authorization": f"Bearer {token}"})
+                                 headers={"accept": "application/json", "Authorization": f"Bearer {token}",
+                                          "User-Agent": "Tradzo/1.0 (+https://tradzo-backend.duckdns.org)"})
         ms = int((time.monotonic() - t0) * 1000)
         if r.status_code == 200:
             return True, "", ms
-        return False, f"HTTP {r.status_code}: {r.text[:120]}", ms
+        return False, describe_upstox_error(r.status_code, r.text), ms
     except Exception as exc:  # noqa: BLE001
         return False, str(exc)[:160], int((time.monotonic() - t0) * 1000)
 

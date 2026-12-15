@@ -485,24 +485,30 @@ def cached_decision(today: date | None = None) -> dict | None:
 async def decide_basis(today: date | None = None, kotak_handle=None) -> dict:
     """Decide today's contracts and ATM basis once; cached for the entry.
 
-    Raises NoTradeToday on an options expiry day. Uses Upstox data when available, else Kotak.
+    Raises NoTradeToday on an options expiry day. Kotak data first (any logged-in Kotak
+    account: `kotak_handle`, else one found by kotak_data_handle()); Upstox only as fallback.
     """
     today = today or _ist_today()
     errors = []
     result = None
-    try:
-        result = await _upstox_decide(today)
-    except NoTradeToday:
-        raise
-    except Exception as exc:  # noqa: BLE001
-        errors.append(f"upstox: {exc}")
-    if result is None and kotak_handle:
+    if not kotak_handle:
+        kotak_handle = await kotak_data_handle()
+    if kotak_handle:
         try:
             result = await _kotak_decide(kotak_handle, today)
         except NoTradeToday:
             raise
         except Exception as exc:  # noqa: BLE001
             errors.append(f"kotak: {exc}")
+    else:
+        errors.append("kotak: no logged-in Kotak account")
+    if result is None:
+        try:
+            result = await _upstox_decide(today)
+        except NoTradeToday:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"upstox: {exc}")
     if result is None:
         raise RuntimeError("Could not decide today's CRUDEOILM contracts — " + "; ".join(errors))
     _decision.update(date=today.isoformat(), value=result)
@@ -549,3 +555,78 @@ def kotak_quantity(lots: int, snap: dict) -> tuple[int, float]:
             f"expected mktLot×multiplier = {UNITS_PER_LOT} barrels. Not placing orders."
         )
     return int(lots) * lot, mult
+
+
+# ── Kotak as the crude market-data source ──────────────────────────────────────
+
+_data_account: dict = {"id": None}
+
+
+async def kotak_data_handle() -> str | None:
+    """A session handle on ANY connected Kotak account, for reading CRUDEOILM data.
+
+    Kotak serves MCX quotes, expiries and the option chain, so crude data does not depend on
+    an Upstox login. Prefers an account with a fresh session already cached (no new login);
+    otherwise logs one in. Remembers the account that worked. None if no Kotak account works.
+    """
+    from services import firebase_service, kotak_service
+    try:
+        accounts = [a for a in firebase_service.list_broker_accounts()
+                    if a.get("broker") == "kotak" and a.get("isConnected")]
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Could not list Kotak accounts for crude data: %s", exc)
+        return None
+    if not accounts:
+        return None
+    # Order: the account that worked last, then accounts without a login error.
+    accounts.sort(key=lambda a: (a["id"] != _data_account["id"], bool(a.get("lastLoginError"))))
+    for a in accounts:
+        sess = kotak_service.cached_session(a["id"])
+        if sess and sess.is_fresh():
+            _data_account["id"] = a["id"]
+            return sess.to_handle()
+    for a in accounts[:3]:                      # bounded: each attempt is a real login
+        try:
+            sess = await kotak_service.ensure_session(a["id"])
+            _data_account["id"] = a["id"]
+            return sess.to_handle()
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Kotak account %s unusable for crude data: %s", a["id"], exc)
+    return None
+
+
+def cached_data_handle() -> str | None:
+    """The crude data account's session if it is already logged in today (never logs in).
+
+    For hot paths such as live P&L pricing, which must not trigger broker logins.
+    """
+    from services import kotak_service
+    acc_id = _data_account["id"]
+    sess = kotak_service.cached_session(acc_id) if acc_id else None
+    return sess.to_handle() if sess and sess.is_fresh() else None
+
+
+async def upstox_view_of(ref: dict) -> dict | None:
+    """The same contracts as `ref` (a Kotak snapshot), with Upstox instrument keys.
+
+    Upstox and Jainam deployments (and paper) then trade exactly the strike and expiry Kotak
+    data chose. Keys come from Upstox's public instrument file (no token needed); prices are
+    the same exchange contract's, so Kotak's LTPs are used. None if a key can't be mapped.
+    """
+    try:
+        rows = await upstox_instruments()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Upstox MCX instrument file unavailable: %s", exc)
+        return None
+    opts, futs = _upstox_index(rows)
+    legs = opts.get(_parse_date(ref.get("expiry")), {}).get(_strike_key(ref.get("atm_strike") or 0), {})
+    ce, pe = legs.get("CE"), legs.get("PE")
+    if not ce or not pe:
+        return None
+    fut = futs.get(_parse_date(ref.get("fut_expiry"))) or {}
+    return {**ref,
+            "source": "kotak",
+            "ce_key": ce["instrument_key"], "pe_key": pe["instrument_key"],
+            "ce_symbol": ce.get("trading_symbol"), "pe_symbol": pe.get("trading_symbol"),
+            "fut_key": fut.get("instrument_key") or ref.get("fut_key"),
+            "lot_size": int(float(ce.get("lot_size") or 0) or 0)}

@@ -241,6 +241,9 @@ async def _position_ltp(pos: dict, access_token: str | None = None) -> float:
             if handle is None and pos.get("brokerAccountId"):
                 sess = kotak_service.cached_session(pos["brokerAccountId"])
                 handle = sess.to_handle() if sess else None
+            if handle is None:                     # e.g. paper positions priced off Kotak data
+                from services import mcx_market_data
+                handle = mcx_market_data.cached_data_handle()
             md_key = pos.get("marketDataKey")
             if handle:
                 ltp = await kotak_service.get_ltp(handle, key)
@@ -260,7 +263,18 @@ async def _position_ltp(pos: dict, access_token: str | None = None) -> float:
                 return float(legs[str(pos["optionType"]).upper()]["ltp"] or 0.0)
             return 0.0
         md_key = pos.get("marketDataKey") or key
-        return float(await market_data_service.get_option_ltp(md_key)) if md_key else 0.0
+        ltp = float(await market_data_service.get_option_ltp(md_key) or 0.0) if md_key else 0.0
+        if ltp > 0 or str(pos.get("exchange") or "").upper() != "MCX":
+            return ltp
+        # MCX leg on an Upstox/Jainam key with no Upstox price (no Upstox data source working):
+        # read the same contract off Kotak's option chain with the crude data account.
+        from services import mcx_market_data
+        handle = mcx_market_data.cached_data_handle()
+        if handle and pos.get("expiry") and pos.get("strike") and pos.get("optionType"):
+            legs = await kotak_service.option_legs(handle, exchange="mcx_fo", underlying="CRUDEOILM",
+                                                   expiry=str(pos["expiry"]), strike=float(pos["strike"]))
+            return float(legs[str(pos["optionType"]).upper()]["ltp"] or 0.0)
+        return 0.0
     except Exception as exc:  # noqa: BLE001
         log.warning("LTP lookup failed for %s: %s", pos.get("symbol") or key, exc)
         return 0.0
