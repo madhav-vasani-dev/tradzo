@@ -1,7 +1,11 @@
 """Market data for Crude 12.26 (CRUDEOILM futures, 12/26 EMA on 15-minute candles).
 
-Everything comes from Upstox through the admin market-data token, once per check for every user,
-whatever broker each user trades on (the signal is the same for all).
+Candles come from Upstox's Historical / Intraday Candle V3 APIs, which Upstox serves WITHOUT an
+access token, so the strategy no longer depends on a working Upstox login (15 Dec 2026: the
+Analytics token was rejected and checks were skipped). A token, when one works, is only used as a
+retry if Upstox ever starts refusing anonymous requests. The live price of the minute still
+forming comes from Upstox's OHLC quote when a token works, otherwise from Kotak (any connected
+Kotak account), otherwise from the last 1-minute candle. Kotak itself has no MCX candle history.
 
 * Contract   — the Upstox MCX instrument file (already cached for the crude straddle): the
                CRUDEOILM futures expiring on/after today (rules: `pick_future_expiry`).
@@ -36,6 +40,61 @@ IST = pytz.timezone("Asia/Kolkata")
 STATE_COLLECTION = "strategyState"
 STATE_DOC = "crude-ema-12-26"
 HISTORY_DAYS = 10
+
+
+# ── Upstox candle requests (no token needed) ─────────────────────────────────
+
+def _optional_token() -> str | None:
+    from services import market_data_service
+    try:
+        return market_data_service._get_market_data_token()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+async def _candles_json(client: httpx.AsyncClient, url: str, tries: int = 2) -> dict:
+    """GET an Upstox candle URL anonymously; on 401/403 retry once with a token if one exists.
+
+    Timeouts are retried (`tries` attempts in all) — a single slow response skipped the 18:15
+    check on 15 Dec 2026."""
+    last: Exception | None = None
+    for _ in range(max(1, tries)):
+        try:
+            resp = await client.get(url, headers={"accept": "application/json",
+                                                  "User-Agent": "Tradzo/1.0"})
+            if resp.status_code in (401, 403):
+                tok = _optional_token()
+                if tok:
+                    resp = await client.get(url, headers=vmd._headers(tok))
+            body = resp.json() if resp.content else {}
+            if resp.status_code != 200:
+                raise RuntimeError(f"Upstox {url.split('/v3/')[-1][:60]} → HTTP {resp.status_code}: "
+                                   f"{str(body)[:200]}")
+            return body if isinstance(body, dict) else {}
+        except httpx.TimeoutException as exc:
+            last = RuntimeError(f"Upstox candles timed out ({type(exc).__name__})")
+    raise last or RuntimeError("Upstox candles unavailable")
+
+
+async def fetch_intraday_minutes(client: httpx.AsyncClient, key: str, tries: int = 2) -> list:
+    body = await _candles_json(client, f"{vmd.UPSTOX_V3}/historical-candle/intraday/{vmd._enc(key)}/minutes/1",
+                               tries)
+    return ((body.get("data") or {}).get("candles")) or []
+
+
+async def kotak_ltp(con: dict) -> float:
+    """CRUDEOILM futures LTP from Kotak with any connected Kotak account (0.0 if unavailable)."""
+    from services import kotak_service as ks
+    try:
+        handle = mcx.cached_data_handle() or await mcx.kotak_data_handle()
+        if not handle:
+            return 0.0
+        acc = ks.KotakSession.from_handle(handle).account_id
+        fut = await kotak_future(handle, acc, con["expiry"])
+        return float(await ks.get_ltp(handle, fut["key"]) or 0.0)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Crude 12.26: Kotak futures LTP failed: %s", exc)
+        return 0.0
 
 
 class MarketClosed(RuntimeError):
@@ -192,12 +251,11 @@ async def history(key: str, today: date | None = None, force: bool = False) -> l
     with _history_lock:
         if not force and ck in _history_cache:
             return _history_cache[ck]
-    token = vmd._token()
     to_d = today - timedelta(days=1)
     from_d = today - timedelta(days=HISTORY_DAYS)
     url = f"{vmd.UPSTOX_V3}/historical-candle/{vmd._enc(key)}/minutes/15/{to_d.isoformat()}/{from_d.isoformat()}"
     async with httpx.AsyncClient(timeout=20) as client:
-        body = await vmd._get_json(client, url, token)
+        body = await _candles_json(client, url, tries=3)
     candles = parse_history(((body.get("data") or {}).get("candles")) or [], today)
     if len(candles) < ce.MIN_HISTORY_CANDLES:
         log.warning("Crude 12.26: only %d historical 15-minute candles for %s.", len(candles), key)
@@ -223,18 +281,28 @@ async def snapshot(con: dict | None = None, now: datetime | None = None) -> Snap
     con = con or await contract()
     as_of = (now or datetime.now(IST)).astimezone(IST)
     hist = await history(con["key"], as_of.date())
-    token = vmd._token()
-    async with httpx.AsyncClient(timeout=httpx.Timeout(4.0, connect=2.0)) as client:
-        quote, rows = await asyncio.gather(fetch_quote(client, token, con["key"]),
-                                           vmd.fetch_intraday_minutes(client, token, con["key"]),
-                                           return_exceptions=True)
+    token = _optional_token()
+
+    async def _no_quote():
+        return None
+    async with httpx.AsyncClient(timeout=httpx.Timeout(3.0, connect=1.5)) as client:
+        quote, rows, k_ltp = await asyncio.gather(
+            fetch_quote(client, token, con["key"]) if token else _no_quote(),
+            fetch_intraday_minutes(client, con["key"]),
+            kotak_ltp(con),
+            return_exceptions=True)
     if isinstance(quote, BaseException):
-        log.warning("Crude 12.26: OHLC quote failed: %s", quote)
+        log.warning("Crude 12.26: Upstox OHLC quote failed: %s", quote)
         quote = None
+    if isinstance(k_ltp, BaseException):
+        k_ltp = 0.0
+    if quote is None and k_ltp > 0:
+        quote = {"last_price": k_ltp}             # the forming minute's price from Kotak
     if isinstance(rows, BaseException):
         if quote is None:
-            raise RuntimeError(f"Upstox candles and quote both failed: {rows}")
-        log.warning("Crude 12.26: intraday candles failed (%s) — using the quote only.", rows)
+            raise RuntimeError(f"Upstox candles failed and no live price (Upstox quote / Kotak): "
+                               f"{rows or type(rows).__name__}")
+        log.warning("Crude 12.26: intraday candles failed (%s) — using the live price only.", rows)
         rows = []
     snap = build_snapshot(con, hist, rows, quote, as_of)
     if not snap.minutes:
@@ -248,12 +316,27 @@ async def snapshot(con: dict | None = None, now: datetime | None = None) -> Snap
 
 
 async def ltp(key: str) -> float:
+    """LTP for stops/exits: Upstox feed → Kotak (current contract) → last public 1-minute close."""
     from services import market_data_service
     try:
-        return float(await market_data_service.get_option_ltp(key) or 0.0)
+        px = float(await market_data_service.get_option_ltp(key) or 0.0)
+        if px > 0:
+            return px
     except Exception as exc:  # noqa: BLE001
         log.warning("Crude 12.26 LTP failed for %s: %s", key, exc)
-        return 0.0
+    try:
+        con = await contract()
+        if key == con["key"]:
+            px = await kotak_ltp(con)
+            if px > 0:
+                return px
+        if key.upper().startswith("MCX_FO|"):
+            async with httpx.AsyncClient(timeout=httpx.Timeout(3.0, connect=1.5)) as client:
+                rows = await fetch_intraday_minutes(client, key)
+            return float(rows[0][4]) if rows else 0.0     # newest first
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Crude 12.26 fallback LTP failed for %s: %s", key, exc)
+    return 0.0
 
 
 def save_state(snap: Snapshot, st: dict) -> None:
