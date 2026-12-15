@@ -313,16 +313,8 @@ export class StrategyService {
     if (startDate) params.append('startDate', startDate);
     if (endDate) params.append('endDate', endDate);
 
-    const token = await this.auth.currentUser?.getIdToken();
-    const response = await fetch(`${BACKEND_BASE_URL}/execution/pnl?${params.toString()}`, {
-      headers: {
-        'Authorization': `Bearer ${token}`
-      }
-    });
-    if (!response.ok) {
-      const data = await response.json();
-      throw new Error(data?.detail || 'Failed to fetch P&L report.');
-    }
-    return response.json();
+    // Shared helper: 30 s timeout and a readable error (a non-JSON error body used to throw a
+    // parse error, and network failures were hidden by the page).
+    return this.backend(`/execution/pnl?${params.toString()}`);
   }
 }

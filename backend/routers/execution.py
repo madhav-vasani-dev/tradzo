@@ -178,21 +178,7 @@ def get_pnl_report(
         if not is_admin:
             raise HTTPException(status_code=403, detail="Forbidden: You cannot view another user's P&L report.")
 
-    db = firebase_service.get_db()
-    ref = db.collection("positions")
-    
-    query = ref
-    from google.cloud.firestore_v1.base_query import FieldFilter
-    query = query.where(filter=FieldFilter("userId", "==", target_uid))
-    
-    if strategyId:
-        query = query.where(filter=FieldFilter("strategyId", "==", strategyId))
-    if startDate:
-        query = query.where(filter=FieldFilter("date", ">=", startDate))
-    if endDate:
-        query = query.where(filter=FieldFilter("date", "<=", endDate))
-        
-    docs = query.stream()
+    docs = _pnl_docs(target_uid, strategyId, startDate, endDate)
     positions = []
     for d in docs:
         pos = d.to_dict()
@@ -206,6 +192,44 @@ def get_pnl_report(
         
     positions.sort(key=lambda p: (p.get("date", ""), p.get("symbol", "")))
     return {"positions": positions}
+
+
+def _pnl_docs(uid: str, strategy_id: str | None, start: str | None, end: str | None) -> list:
+    """The user's positions in the date range.
+
+    The indexed query needs composite indexes on positions (userId, date) and
+    (userId, strategyId, date) — see firestore.indexes.json. Until they exist (or while they
+    build), Firestore refuses it; then read the user's positions and filter here instead, so
+    the report works either way. (A refused query used to surface as a CORS "failed to fetch"
+    and the page showed "No trades recorded".)
+    """
+    from google.cloud.firestore_v1.base_query import FieldFilter
+    ref = firebase_service.get_db().collection("positions")
+    query = ref.where(filter=FieldFilter("userId", "==", uid))
+    if strategy_id:
+        query = query.where(filter=FieldFilter("strategyId", "==", strategy_id))
+    if start:
+        query = query.where(filter=FieldFilter("date", ">=", start))
+    if end:
+        query = query.where(filter=FieldFilter("date", "<=", end))
+    try:
+        return list(query.stream())
+    except Exception as exc:  # noqa: BLE001 — typically FailedPrecondition: index missing/building
+        log.warning("P&L indexed query failed (%s); filtering the user's positions in code instead.", exc)
+    try:
+        out = []
+        for d in ref.where(filter=FieldFilter("userId", "==", uid)).stream():
+            p = d.to_dict() or {}
+            date = str(p.get("date") or "")
+            if strategy_id and p.get("strategyId") != strategy_id:
+                continue
+            if (start and date < start) or (end and date > end):
+                continue
+            out.append(d)
+        return out
+    except Exception as exc:  # noqa: BLE001
+        log.error("P&L report failed for %s: %s", uid, exc)
+        raise HTTPException(status_code=503, detail=f"Could not load the P&L report: {exc}")
 
 
 @router.post("/sync-orders")

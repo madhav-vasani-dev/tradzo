@@ -39,6 +39,20 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Tradzo Backend", version="1.0.0", lifespan=lifespan)
 
+
+# Registered BEFORE CORSMiddleware, so it sits inside it: an unexpected error becomes a JSON
+# 500 that still carries the CORS headers. Without this the browser only saw "failed to
+# fetch" and pages hid the error (e.g. P&L showed "No trades recorded").
+@app.middleware("http")
+async def _errors_as_json(request, call_next):
+    try:
+        return await call_next(request)
+    except Exception as exc:  # noqa: BLE001
+        log.exception("Unhandled error on %s %s", request.method, request.url.path)
+        from fastapi.responses import JSONResponse
+        return JSONResponse(status_code=500, content={"detail": f"Server error: {exc}"})
+
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origin_list,

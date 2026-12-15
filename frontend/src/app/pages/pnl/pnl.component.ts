@@ -118,9 +118,9 @@ export class PnlComponent implements OnInit {
       console.warn('PnL report fetch error:', err);
       this.positions = [];
       this.calculateMetrics();
-      if (err?.message && !err.message.toLowerCase().includes('failed to fetch')) {
-        this.errorMsg = err.message;
-      }
+      // Always show the failure: hiding it made the page say "No trades recorded" when the
+      // report had in fact failed to load.
+      this.errorMsg = err?.message || 'Could not load the P&L report.';
     } finally {
       this.isLoading = false;
     }
