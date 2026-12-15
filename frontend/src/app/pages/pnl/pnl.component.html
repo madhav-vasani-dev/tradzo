@@ -84,6 +84,7 @@
 
   <!-- ── Stats Overview ── -->
   @if (!isLoading && positions.length > 0) {
+    <div class="stats-overview-wrap">
     <div class="stats-overview">
       <div class="stat-card" [class.positive]="netPnl > 0" [class.negative]="netPnl < 0">
         <div class="stat-icon pnl"><i class="pi pi-dollar"></i></div>
@@ -128,6 +129,7 @@
           <span class="stat-value text-red">{{ formatMoney(totalLoss, reportCurrency) }}</span>
         </div>
       </div>
+    </div>
     </div>
   }
 
