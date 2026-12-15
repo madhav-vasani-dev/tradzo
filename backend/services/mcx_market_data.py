@@ -27,6 +27,7 @@ import asyncio
 import gzip
 import json
 import logging
+import math
 import threading
 from datetime import date, datetime, timedelta
 
@@ -105,34 +106,33 @@ def choose_basis(cur: dict | None, nxt: dict) -> str:
     return "current" if abs(cur["ce"] - cur["pe"]) < abs(nxt["ce"] - nxt["pe"]) else "paired"
 
 
+STRIKE_STEP = 50          # CRUDEOILM options are listed every ₹50
+
+
 class StrikeOutOfRange(RuntimeError):
-    """The strikes on hand do not cover the futures price (e.g. a partial option chain)."""
+    """Today's ATM strike is not in the option chain we have (e.g. a partial chain)."""
 
 
-def strike_step(strikes: list[float]) -> float:
-    ks = sorted(set(strikes))
-    gaps = [b - a for a, b in zip(ks, ks[1:]) if b - a > 0]
-    return min(gaps) if gaps else 50.0
+def atm_strike(price: float, step: float = STRIKE_STEP) -> float:
+    """ATM straight from the futures price: rounded to the nearest `step` (a tie rounds down).
 
-
-def nearest_strike(price: float, strikes: list[float]) -> float:
-    """The listed strike closest to `price`.
-
-    Refuses (StrikeOutOfRange) when that strike is more than max(2 strike steps, 1% of price)
-    away: it means the strike list does not cover the futures price, and selling a strike far
-    from the money is never what the strategy wants.
+    7101 → 7100, 7124.9 → 7100, 7125 → 7100, 7125.1 → 7150.
     """
     if price <= 0:
         raise RuntimeError(f"Invalid {UNDERLYING} futures price {price}")
-    if not strikes:
-        raise RuntimeError(f"No {UNDERLYING} strikes available")
-    k = min(strikes, key=lambda x: (abs(x - price), x))
-    tolerance = max(2 * strike_step(strikes), 0.01 * price)
-    if abs(k - price) > tolerance:
+    lower = math.floor(round(price / step, 9)) * step
+    return float(lower + step if price - lower > step / 2 else lower)
+
+
+def nearest_strike(price: float, strikes: list[float]) -> float:
+    """Today's ATM strike, computed from the futures price (see atm_strike), and confirmed
+    to be listed. Never substitutes another strike: raises StrikeOutOfRange if it is missing."""
+    k = atm_strike(price)
+    if k not in set(float(x) for x in strikes):
+        rng = f"{min(strikes):g}–{max(strikes):g}, {len(strikes)} strikes" if strikes else "no strikes"
         raise StrikeOutOfRange(
-            f"Nearest {UNDERLYING} strike {k:g} is {abs(k - price):.0f} away from futures {price:.2f} — "
-            f"the strike list ({min(strikes):g}–{max(strikes):g}, {len(strikes)} strikes) does not cover "
-            f"the futures price; refusing to pick an ATM")
+            f"ATM {UNDERLYING} strike {k:g} (futures {price:.2f}) is not in the option chain ({rng}); "
+            f"not trading a different strike")
     return k
 
 
@@ -373,11 +373,11 @@ def _paired_strikes(chain: dict) -> dict:
 
 
 async def _kotak_chain_covering(handle, expiry: date, prices: list[float]) -> tuple[dict, dict]:
-    """Option chain whose strikes cover every price in `prices`.
+    """Option chain that lists the ATM strike (futures price rounded to ₹50) for every price.
 
     Kotak's `count` returns a window of strikes that is not always centred on the futures price
     (on 15 Dec 2026 a 40-strike CRUDEOILM chain topped out at 5400 with futures at 7101). If the
-    first window misses a price, ask again for the whole chain.
+    first window lacks a needed strike, ask again for the whole chain.
     """
     from services import kotak_service
 
@@ -385,15 +385,14 @@ async def _kotak_chain_covering(handle, expiry: date, prices: list[float]) -> tu
                                              expiry=expiry.isoformat(), count=KOTAK_CHAIN_COUNT)
     strikes = _paired_strikes(chain)
 
+    wanted = {atm_strike(p) for p in prices if p > 0}
+
     def covers(ks) -> bool:
-        if not ks:
-            return False
-        step = strike_step(list(ks))
-        return all(min(ks) - step <= p <= max(ks) + step for p in prices if p > 0)
+        return wanted <= set(ks)
 
     if not covers(strikes):
-        log.warning("Kotak %s chain (%s strikes, %s–%s) misses futures %s — fetching the full chain",
-                    UNDERLYING, len(strikes), min(strikes, default=None), max(strikes, default=None), prices)
+        log.warning("Kotak %s chain (%s strikes, %s–%s) lacks ATM %s — fetching the full chain",
+                    UNDERLYING, len(strikes), min(strikes, default=None), max(strikes, default=None), sorted(wanted))
         try:
             wide = await kotak_service.option_chain(handle, exchange=KOTAK_SEGMENT, underlying=UNDERLYING,
                                                     expiry=expiry.isoformat(), count=KOTAK_WIDE_CHAIN_COUNT)

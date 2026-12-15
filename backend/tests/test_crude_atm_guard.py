@@ -13,12 +13,22 @@ def run(coro):
     return asyncio.run(coro)
 
 
-def test_nearest_strike_refuses_far_strike():
+def test_atm_is_futures_rounded_to_50():
+    assert mcx.atm_strike(7101.0) == 7100.0
+    assert mcx.atm_strike(7124.9) == 7100.0
+    assert mcx.atm_strike(7125.0) == 7100.0          # exact tie -> lower strike
+    assert mcx.atm_strike(7125.1) == 7150.0
+    assert mcx.atm_strike(7074.0) == 7050.0
+    assert mcx.atm_strike(7076.0) == 7100.0
+
+
+def test_nearest_strike_never_substitutes():
     low_window = [float(k) for k in range(3450, 5401, 50)]          # 40 strikes, 3450–5400
     with pytest.raises(mcx.StrikeOutOfRange):
         mcx.nearest_strike(7101.0, low_window)
+    with pytest.raises(mcx.StrikeOutOfRange):                       # 7150 missing: no fallback to 7100
+        mcx.nearest_strike(7160.0, [7000.0, 7050.0, 7100.0])
     assert mcx.nearest_strike(7101.0, [7050.0, 7100.0, 7150.0]) == 7100.0
-    assert mcx.nearest_strike(7160.0, [7000.0, 7050.0, 7100.0]) == 7100.0   # within 2 steps
 
 
 class ChainKotak:
