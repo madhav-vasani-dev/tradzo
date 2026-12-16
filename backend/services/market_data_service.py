@@ -43,6 +43,22 @@ def _today_ist() -> date:
 # An Upstox call slower than this is abandoned for the fallback sources, so a hung Upstox
 # response can never push the 12:00 entry late.
 UPSTOX_TIME_LIMIT = 3.0
+# After Upstox fails (rejected token, timeout…) it is skipped for this long, so the following
+# calls — e.g. the spot re-read 0.6 s before the 12:00 orders — go straight to the fallback.
+UPSTOX_SKIP_SECONDS = 60.0
+_upstox_skip: dict = {"until": 0.0}
+
+
+def _upstox_usable() -> bool:
+    import time as _t
+    return _t.monotonic() >= _upstox_skip["until"]
+
+
+def _upstox_failed(exc: BaseException) -> None:
+    import time as _t
+    _upstox_skip["until"] = _t.monotonic() + UPSTOX_SKIP_SECONDS
+    log.warning("Upstox market data failed (%s) — using the fallback sources for %.0fs.",
+                str(exc)[:120] or type(exc).__name__, UPSTOX_SKIP_SECONDS)
 
 
 def pick_nearest_expiry(expiries: list[date], today: date) -> date | None:
@@ -243,13 +259,14 @@ async def get_nifty_spot(access_token: str | None = None) -> float:
     """
     token = access_token or _get_market_data_token()
     errors = []
-    if token:
+    if token and _upstox_usable():
         try:
             return await asyncio.wait_for(_upstox_nifty_spot(token), UPSTOX_TIME_LIMIT)
         except Exception as exc:  # noqa: BLE001
+            _upstox_failed(exc)
             errors.append(f"upstox: {str(exc)[:120] or type(exc).__name__}")
     else:
-        errors.append("upstox: no market-data token")
+        errors.append("upstox: no market-data token" if not token else "upstox: skipped after a recent failure")
     from services import nifty_fallback
     try:
         spot, src = await nifty_fallback.nifty_spot()
@@ -367,13 +384,14 @@ async def get_atm_data(access_token: str | None = None) -> dict:
     """
     token = access_token or _get_market_data_token()
     errors = []
-    if token:
+    if token and _upstox_usable():
         try:
             return await asyncio.wait_for(_upstox_atm_data(token), UPSTOX_TIME_LIMIT * 2)
         except Exception as exc:  # noqa: BLE001
+            _upstox_failed(exc)
             errors.append(f"upstox: {str(exc)[:160] or type(exc).__name__}")
     else:
-        errors.append("upstox: no market-data token")
+        errors.append("upstox: no market-data token" if not token else "upstox: skipped after a recent failure")
     log.warning("Nifty ATM data: Upstox unavailable (%s) — using the fallback sources.", errors[0])
     from services import nifty_fallback
     try:
@@ -418,7 +436,7 @@ async def get_option_ltp(
     access_token: str | None = None,
 ) -> float:
     """Current LTP for one instrument: Upstox (token), else Kotak / public candles. 0.0 if none."""
-    px = await _upstox_option_ltp(instrument_key, access_token)
+    px = await _upstox_option_ltp(instrument_key, access_token) if _upstox_usable() else 0.0
     if px > 0:
         return px
     try:
@@ -461,10 +479,15 @@ async def get_ltps(instrument_keys: list[str], access_token: str | None = None) 
         return {}
     out: dict[str, float] = {}
     err = None
-    try:
-        out = await asyncio.wait_for(_upstox_ltps(keys, access_token), UPSTOX_TIME_LIMIT)
-    except Exception as exc:  # noqa: BLE001
-        err = exc
+    if _upstox_usable():
+        try:
+            out = await asyncio.wait_for(_upstox_ltps(keys, access_token), UPSTOX_TIME_LIMIT)
+        except Exception as exc:  # noqa: BLE001
+            err = exc
+            if not isinstance(exc, RuntimeError) or "token" not in str(exc).lower() or "401" in str(exc):
+                _upstox_failed(exc)
+    else:
+        err = RuntimeError("Upstox skipped after a recent failure")
     missing = [k for k in keys if k not in out]
     if missing:
         try:

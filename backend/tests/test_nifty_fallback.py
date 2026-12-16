@@ -202,3 +202,31 @@ def test_implausible_kotak_index_price_is_ignored(fallback, monkeypatch):
         return 25990.0
     monkeypatch.setattr(nf, "public_last_close", public)
     assert run(md.get_nifty_spot()) == 25990.0
+
+
+def test_upstox_is_skipped_after_it_fails(fallback, monkeypatch):
+    """After a rejected token, later calls go straight to the fallback (no extra round trip)."""
+    calls = []
+
+    async def upstox_401(*a, **k):
+        calls.append(1)
+        raise RuntimeError("401 UDAPI100050")
+    monkeypatch.setattr(md, "_upstox_nifty_spot", upstox_401)
+    assert run(md.get_nifty_spot()) == 26012.4
+    assert run(md.get_nifty_spot()) == 26012.4
+    assert len(calls) == 1                                    # second call skipped Upstox
+
+
+def test_pre_fire_spot_refresh_never_delays_the_orders(monkeypatch):
+    """The 11:59:59.4 re-read is capped: a slow source keeps the strike already chosen."""
+    import time as _time
+
+    async def slow_spot(access_token=None):
+        await asyncio.sleep(5)
+        return 26100.0
+    monkeypatch.setattr(md, "get_nifty_spot", slow_spot)
+    monkeypatch.setattr(settings, "entry_spot_refresh_timeout", 0.05)
+    atm = {"atm_strike": 26000, "spot": 26012.0, "expiry": "2026-12-22", "chain": []}
+    t0 = _time.monotonic()
+    changed = run(ex._refresh_strike_before_fire([], atm))
+    assert changed is False and atm["atm_strike"] == 26000 and _time.monotonic() - t0 < 1

@@ -56,4 +56,5 @@ def _reset_read_caches():
     mcx_market_data._data_account["id"] = None
     from services import nifty_fallback
     nifty_fallback._kotak_index_symbol["ok"] = None
+    market_data_service._upstox_skip["until"] = 0.0
     yield

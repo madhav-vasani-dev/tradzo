@@ -635,7 +635,10 @@ async def _refresh_strike_before_fire(staged: list[dict], atm_data: dict) -> boo
     Any failure keeps the strike already chosen.
     """
     try:
-        fresh = await market_data_service.get_nifty_spot()
+        # Capped so a slow source can never delay the orders: if it doesn't answer in time the
+        # strike chosen a few seconds ago is kept.
+        fresh = await asyncio.wait_for(market_data_service.get_nifty_spot(),
+                                       float(getattr(settings, "entry_spot_refresh_timeout", 0.5)))
         new_atm = market_data_service.get_atm_strike(fresh)
         if new_atm == atm_data["atm_strike"]:
             atm_data["spot"] = fresh
@@ -644,7 +647,8 @@ async def _refresh_strike_before_fire(staged: list[dict], atm_data: dict) -> boo
             atm_data["chain"], fresh, date.fromisoformat(atm_data["expiry"])
         )
     except Exception as exc:  # noqa: BLE001
-        log.warning("Pre-fire spot refresh failed (%s) - keeping strike %s.", exc, atm_data.get("atm_strike"))
+        log.warning("Pre-fire spot refresh failed (%s) - keeping strike %s.", exc or type(exc).__name__,
+                    atm_data.get("atm_strike"))
         return False
 
     old = atm_data["atm_strike"]

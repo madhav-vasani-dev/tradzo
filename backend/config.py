@@ -64,6 +64,8 @@ class Settings(BaseSettings):
     # orders fire. This long before T0 the spot is read AGAIN; if it now rounds to a
     # different ATM strike, the strike (and broker keys) are switched before firing.
     entry_spot_refresh_lead_seconds: float = 0.6
+    # Max wait for that re-read; slower → keep the strike already chosen (never delays orders).
+    entry_spot_refresh_timeout: float = 0.5
 
     # Orders
     # Product code for equity/F&O legs. "delivery" = Upstox "D" / Jainam "NRML" (carry
