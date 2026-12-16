@@ -504,6 +504,10 @@ async def run_checkpoint(now: datetime | None = None) -> dict:
     """One checkpoint. Scheduled at hh:mm:57 — stages, then reads prices at hh:mm:59."""
     start = (now or ex._now_ist()).astimezone(md.IST)
     minute = start.replace(second=0, microsecond=0)
+    # A scheduler run (now=None) starting after its minute ended (server busy) acts on that minute.
+    late = now is None and start.second < 50
+    if late:
+        minute -= timedelta(minutes=1)
     t = minute.time()
     if t < FIRST_CHECK or t > SQUARE_OFF_MINUTE:
         return {"status": "outside_window"}
@@ -543,8 +547,12 @@ async def run_checkpoint(now: datetime | None = None) -> dict:
             log.error("VWAP monthly quantity basis unavailable: %s", exc)
 
     await ex._sleep_until(target, "vwap:checkpoint")
+    if late and fifteen:
+        lag = (ex._now_ist().astimezone(md.IST) - target).total_seconds()
+        ex._log("checkpoint_late", f"VWAP {minute + timedelta(minutes=1):%H:%M} check started {lag:.0f}s late "
+                f"(server busy) — acting on the closed candle.", "warning", date_str=today)
     try:
-        snaps = await md.snapshots(now=target)
+        snaps = await (md.snapshots(now=target, late=True) if late else md.snapshots(now=target))
     except md.MarketClosed:
         log.info("VWAP %s: no candles for any stock — market closed today.", minute.strftime("%H:%M"))
         return {"status": "market_closed"}

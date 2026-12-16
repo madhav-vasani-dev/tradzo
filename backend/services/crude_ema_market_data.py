@@ -276,7 +276,7 @@ async def fetch_quote(client: httpx.AsyncClient, token: str, key: str) -> dict |
     return rows[0] if len(rows) == 1 else None
 
 
-async def snapshot(con: dict | None = None, now: datetime | None = None) -> Snapshot:
+async def snapshot(con: dict | None = None, now: datetime | None = None, late: bool = False) -> Snapshot:
     """Candles + EMAs as of `now`. Raises MarketClosed when today has no candles at all."""
     con = con or await contract()
     as_of = (now or datetime.now(IST)).astimezone(IST)
@@ -296,6 +296,14 @@ async def snapshot(con: dict | None = None, now: datetime | None = None) -> Snap
         quote = None
     if isinstance(k_ltp, BaseException):
         k_ltp = 0.0
+    if late and isinstance(rows, list):
+        # Running after `now`: the live price belongs to a later minute. Use the closed minute's
+        # own candle when Upstox has published it; else only the quote's previous-minute candle.
+        cur = as_of.replace(second=0, microsecond=0)
+        if any((c := row_candle(r)) and c.start == cur for r in rows):
+            quote, k_ltp = None, 0.0
+        elif quote:
+            quote = {"prev_ohlc": quote.get("prev_ohlc")}
     if quote is None and k_ltp > 0:
         quote = {"last_price": k_ltp}             # the forming minute's price from Kotak
     if isinstance(rows, BaseException):

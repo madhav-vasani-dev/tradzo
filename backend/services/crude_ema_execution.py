@@ -583,6 +583,13 @@ async def run_checkpoint(now: datetime | None = None) -> dict:
     """One candle close. Scheduled at hh:mm:57 for mm = 14/29/44/59; acts at hh:mm:59."""
     start = (now or ex._now_ist()).astimezone(md.IST)
     minute = start.replace(second=0, microsecond=0)
+    late = False
+    prev = minute - timedelta(minutes=1)
+    if (now is None and start.second < 50 and minute.minute % ce.CANDLE_MINUTES != ce.CANDLE_MINUTES - 1
+            and prev.minute % ce.CANDLE_MINUTES == ce.CANDLE_MINUTES - 1):
+        # Started after the candle closed (the scheduler was busy): act on that closed candle
+        # rather than skip it — a skipped check is a missed trade.
+        minute, late = prev, True
     if minute.minute % ce.CANDLE_MINUTES != ce.CANDLE_MINUTES - 1:
         return {"status": "not_a_candle_close"}
     close_t = (minute + timedelta(minutes=1)).time()
@@ -631,8 +638,12 @@ async def run_checkpoint(now: datetime | None = None) -> dict:
         await asyncio.gather(*[_res(i) for i in staged])
 
     await ex._sleep_until(target, "crude-ema:checkpoint")
+    if late:
+        lag = (ex._now_ist().astimezone(md.IST) - target).total_seconds()
+        ex._log("checkpoint_late", f"Crude 12.26 {close_t:%H:%M} check started {lag:.0f}s late (server busy) — "
+                f"acting on the closed candle.", "warning", date_str=today)
     try:
-        snap = await md.snapshot(con, now=target)
+        snap = await (md.snapshot(con, now=target, late=True) if late else md.snapshot(con, now=target))
     except md.MarketClosed as exc:
         log.info("Crude 12.26 %s: %s — market closed.", close_t.strftime("%H:%M"), exc)
         return {"status": "market_closed"}

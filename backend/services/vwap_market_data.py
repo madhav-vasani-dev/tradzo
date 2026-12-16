@@ -250,7 +250,8 @@ async def fetch_ohlc_quotes(client: httpx.AsyncClient, token: str, keys: list[st
     return out
 
 
-async def snapshots(symbols: tuple[str, ...] = vw.SYMBOLS, now: datetime | None = None) -> dict[str, StockSnapshot]:
+async def snapshots(symbols: tuple[str, ...] = vw.SYMBOLS, now: datetime | None = None,
+                    late: bool = False) -> dict[str, StockSnapshot]:
     """Fresh snapshot of every stock. Raises if NO stock could be read; a single stock failing is
     logged and left out (its rules are simply not evaluated this checkpoint)."""
     token = _token()
@@ -270,11 +271,18 @@ async def snapshots(symbols: tuple[str, ...] = vw.SYMBOLS, now: datetime | None 
     errors = []
     if all(isinstance(r, list) and not r for r in results[1:]) and not quotes:
         raise MarketClosed("no candles for any stock today")
+    cur = as_of.replace(second=0, microsecond=0)
     for sym, key, rows in zip(symbols, keys, results[1:]):
         if isinstance(rows, BaseException):
             errors.append(f"{sym}: {rows}")
             continue
-        snap = build_snapshot(sym, rows, quotes.get(key), as_of)
+        quote = quotes.get(key)
+        if late and quote:
+            # Running after `now`: the live price belongs to a later minute — use the closed
+            # minute's own candle if published, else the quote's previous-minute candle.
+            has = any((c := _row_candle(r)) and c.start == cur for r in rows)
+            quote = None if has else {"prev_ohlc": quote.get("prev_ohlc")}
+        snap = build_snapshot(sym, rows, quote, as_of)
         if not snap.minutes:
             errors.append(f"{sym}: no candles yet")
             continue

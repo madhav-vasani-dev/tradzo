@@ -56,7 +56,8 @@ import asyncio
 import logging
 from datetime import datetime, timedelta
 
-from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from apscheduler.executors.pool import ThreadPoolExecutor
+from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 
 from config import IST, settings
@@ -65,7 +66,14 @@ from services import (crude_ema_execution, crude_execution, execution_service, k
 
 log = logging.getLogger("tradzo.scheduler")
 
-_scheduler: AsyncIOScheduler | None = None
+_scheduler: BackgroundScheduler | None = None
+
+# Jobs that act at an exact second (entries, candle-close checks, exits). They run on their own
+# thread pool so slow background jobs (pre-checks, syncs, health checks) can never delay them.
+# 16 Dec 2026: on the web server's shared ~6-thread pool, the 15:29:57 Crude 12.26 check queued
+# behind other jobs, started >2 s late and was silently dropped — missing a BUY cross.
+_CRITICAL_PREFIXES = ("execute_entry", "execute_exit", "execute_crude_entry", "execute_crude_exit",
+                      "vwap_checkpoint", "vwap_time_exit", "crude_ema_checkpoint", "crude_ema_time_exit")
 _WEEKDAYS = "mon-fri"
 
 
@@ -103,7 +111,7 @@ def _run_sync(fn):
     return fn
 
 
-def start_scheduler() -> AsyncIOScheduler | None:
+def start_scheduler() -> BackgroundScheduler | None:
     global _scheduler
     if not settings.enable_scheduler:
         log.info("Scheduler disabled via ENABLE_SCHEDULER=false.")
@@ -111,7 +119,13 @@ def start_scheduler() -> AsyncIOScheduler | None:
     if _scheduler is not None:
         return _scheduler
 
-    _scheduler = AsyncIOScheduler(timezone=IST)
+    # Own thread (not the web server's event loop) and own worker pools: a stalled request
+    # handler or a burst of jobs can no longer push a job past its start time.
+    _scheduler = BackgroundScheduler(
+        timezone=IST,
+        executors={"default": ThreadPoolExecutor(max_workers=20),
+                   "critical": ThreadPoolExecutor(max_workers=12)},
+    )
 
     # ── 08:00 — Reset all userStrategy statuses to "enabled" ──────────────
     _scheduler.add_job(
@@ -269,7 +283,7 @@ def start_scheduler() -> AsyncIOScheduler | None:
             CronTrigger(day_of_week=_WEEKDAYS, hour=hour, minute=minute, second=57, timezone=IST),
             id=job_id,
             replace_existing=True,
-            misfire_grace_time=2,
+            misfire_grace_time=45,    # a late run acts on the closed candle (see run_checkpoint)
             max_instances=1,
             coalesce=True,
         )
@@ -311,7 +325,7 @@ def start_scheduler() -> AsyncIOScheduler | None:
         CronTrigger(day_of_week=_WEEKDAYS, hour="15-23", minute="14,29,44,59", second=57, timezone=IST),
         id="crude_ema_checkpoint",
         replace_existing=True,
-        misfire_grace_time=2,
+        misfire_grace_time=45,        # a late run acts on the closed candle (see run_checkpoint)
         max_instances=1,
         coalesce=True,
     )
@@ -354,8 +368,13 @@ def start_scheduler() -> AsyncIOScheduler | None:
             replace_existing=True,
         )
 
-    from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_EXECUTED, EVENT_JOB_MISSED
-    _scheduler.add_listener(_record_job_event, EVENT_JOB_EXECUTED | EVENT_JOB_ERROR | EVENT_JOB_MISSED)
+    for job in _scheduler.get_jobs():
+        if job.id.startswith(_CRITICAL_PREFIXES):
+            job.modify(executor="critical")
+    from apscheduler.events import (EVENT_JOB_ERROR, EVENT_JOB_EXECUTED, EVENT_JOB_MAX_INSTANCES,
+                                    EVENT_JOB_MISSED)
+    _scheduler.add_listener(_record_job_event, EVENT_JOB_EXECUTED | EVENT_JOB_ERROR | EVENT_JOB_MISSED
+                            | EVENT_JOB_MAX_INSTANCES)
     _scheduler.start()
     log.info("Scheduler started (IST) with %d jobs.", len(_scheduler.get_jobs()))
     return _scheduler
@@ -378,15 +397,50 @@ def _short(value) -> str | None:
     return str(value)[:160]
 
 
+_alerted: dict[str, float] = {}
+_ALERT_EVERY_SECONDS = 600       # at most one Activity entry per job per 10 min (Firestore writes)
+
+
 def _record_job_event(event) -> None:
-    from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_MISSED
+    from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_MAX_INSTANCES, EVENT_JOB_MISSED
+    bad = event.code in (EVENT_JOB_ERROR, EVENT_JOB_MISSED, EVENT_JOB_MAX_INSTANCES)
     _job_results[event.job_id] = {
         "at": datetime.now(_IST_TZ).isoformat(),
-        "ok": event.code not in (EVENT_JOB_ERROR, EVENT_JOB_MISSED),
-        "missed": event.code == EVENT_JOB_MISSED,
+        "ok": not bad,
+        "missed": event.code in (EVENT_JOB_MISSED, EVENT_JOB_MAX_INSTANCES),
         "error": str(getattr(event, "exception", None) or "")[:200] or None,
         "summary": _short(getattr(event, "retval", None)),
     }
+    if bad:
+        _alert_job_problem(event)
+
+
+def _alert_job_problem(event) -> None:
+    """A missed, skipped or crashed job goes to the Activity log (it used to reach only the
+    server log, which is why the missed 15:29:57 Crude 12.26 check on 16 Dec left no trace)."""
+    import time as _t
+    from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_MISSED
+    now = _t.monotonic()
+    if now - _alerted.get(event.job_id, -1e9) < _ALERT_EVERY_SECONDS:
+        return
+    _alerted[event.job_id] = now
+    when = getattr(event, "scheduled_run_time", None)
+    at = when.astimezone(_IST_TZ).strftime("%H:%M:%S") if when else "?"
+    if event.code == EVENT_JOB_ERROR:
+        msg = f"Scheduler job '{event.job_id}' ({at}) crashed: {str(getattr(event, 'exception', ''))[:200]}"
+    elif event.code == EVENT_JOB_MISSED:
+        msg = (f"Scheduler job '{event.job_id}' did not run at {at}: it could not start within its grace "
+               f"period (server busy).")
+    else:
+        msg = (f"Scheduler job '{event.job_id}' ({at}) was skipped: the previous run of it was still going.")
+    log.error(msg)
+    try:
+        from services import execution_service
+        execution_service._log("scheduler_problem", msg, "error",
+                               date_str=datetime.now(_IST_TZ).strftime("%Y-%m-%d"),
+                               metadata={"job": event.job_id})
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Could not write the scheduler alert to Activity: %s", exc)
 
 
 def job_status() -> dict:
