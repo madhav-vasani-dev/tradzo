@@ -89,6 +89,7 @@ def test_parse_keeps_only_nifty_index_options():
 def test_atm_data_falls_back_when_upstox_rejects_the_token(fallback):
     d = run(md.get_atm_data())
     assert d["spot"] == 26012.4 and d["atm_strike"] == 26000 and d["expiry"] == "2026-12-22"
+    assert "kotak (nse_cm|Nifty 50)" in d["source"]
     assert (d["ce_key"], d["pe_key"]) == ("NSE_FO|260001", "NSE_FO|260002")
     assert d["ce_ltp"] == 100.0 and d["pe_ltp"] == 100.0
     assert "fallback" in d["source"] and "401" in d["upstoxError"]
@@ -176,3 +177,28 @@ def test_kotak_account_lookup_respects_the_firestore_read_budget(monkeypatch):
     for _ in range(20):
         assert run(mcx.kotak_data_handle()) is None
     assert len(reads) == 1
+
+
+def test_kotak_index_symbol_falls_back_to_the_index_token(fallback, monkeypatch):
+    """If Kotak's REST quotes don't accept the index name, the index token is tried and remembered."""
+    quotes, calls = fallback
+    nf._kotak_index_symbol["ok"] = None
+    quotes.pop("nse_cm|Nifty 50")
+    quotes["nse_cm|26000"] = 26020.0
+    assert run(md.get_nifty_spot()) == 26020.0
+    assert nf._kotak_index_symbol["ok"] == "nse_cm|26000"
+    calls.clear()
+    run(md.get_nifty_spot())
+    assert calls[0] == ["nse_cm|26000"]                 # the working symbol is asked first next time
+    nf._kotak_index_symbol["ok"] = None
+
+
+def test_implausible_kotak_index_price_is_ignored(fallback, monkeypatch):
+    quotes, _ = fallback
+    nf._kotak_index_symbol["ok"] = None
+    quotes["nse_cm|Nifty 50"] = 1.0                      # e.g. a wrong instrument matched
+
+    async def public(key, client=None):
+        return 25990.0
+    monkeypatch.setattr(nf, "public_last_close", public)
+    assert run(md.get_nifty_spot()) == 25990.0

@@ -54,4 +54,6 @@ def _reset_read_caches():
     mcx_market_data._accounts_memo.update(at=0.0, rows=None)
     mcx_market_data._none_memo["at"] = 0.0
     mcx_market_data._data_account["id"] = None
+    from services import nifty_fallback
+    nifty_fallback._kotak_index_symbol["ok"] = None
     yield

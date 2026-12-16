@@ -35,7 +35,13 @@ IST = pytz.timezone("Asia/Kolkata")
 
 UPSTOX_V3 = "https://api.upstox.com/v3"
 NIFTY_INDEX_KEY = "NSE_INDEX|Nifty 50"
-KOTAK_NIFTY_INDEX = "nse_cm|Nifty 50"
+# Kotak names an index either by its name or by its index token; both are documented for the
+# market-data websocket ("nse_cm|Nifty 50" for subscribeScrips, "nse_cm|26000" for
+# subscribeIndices). The REST quotes API is not documented for indices, so both are tried and the
+# one that answers is remembered.
+KOTAK_NIFTY_INDEX_CANDIDATES = ("nse_cm|Nifty 50", "nse_cm|26000")
+_kotak_index_symbol: dict = {"ok": None}
+NIFTY_SPOT_SANITY = (5000.0, 100000.0)   # reject anything that is clearly not the Nifty level
 STRIKE_STEP = 50
 CHAIN_HALF_WIDTH = 10          # strikes either side of the ATM put into the fallback chain
 
@@ -157,13 +163,22 @@ async def nifty_spot() -> tuple[float, str]:
     from services import kotak_service as ks
     handle = await _kotak_handle()
     if handle:
-        try:
-            data = await ks.quotes_ltp(handle, [KOTAK_NIFTY_INDEX])
-            px = float(next(iter(data.values()), 0.0))
-            if px > 0:
-                return px, "kotak"
-        except Exception as exc:  # noqa: BLE001
-            log.warning("Nifty fallback: Kotak index quote failed: %s", exc)
+        known = _kotak_index_symbol["ok"]
+        order = [known] + [c for c in KOTAK_NIFTY_INDEX_CANDIDATES if c != known] if known \
+            else list(KOTAK_NIFTY_INDEX_CANDIDATES)
+        for sym in order:
+            try:
+                data = await ks.quotes_ltp(handle, [sym])
+                px = float(next(iter(data.values()), 0.0))
+            except Exception as exc:  # noqa: BLE001
+                log.warning("Nifty fallback: Kotak index quote %r failed: %s", sym, exc)
+                continue
+            if NIFTY_SPOT_SANITY[0] < px < NIFTY_SPOT_SANITY[1]:
+                if _kotak_index_symbol["ok"] != sym:
+                    log.info("Nifty fallback: Kotak index symbol %r works (%.2f).", sym, px)
+                    _kotak_index_symbol["ok"] = sym
+                return px, f"kotak ({sym})"
+            log.warning("Nifty fallback: Kotak index quote %r gave no usable price (%s).", sym, px)
     px = await public_last_close(NIFTY_INDEX_KEY)
     if px > 0:
         return px, "upstox-public-candle"
