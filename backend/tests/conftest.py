@@ -50,4 +50,8 @@ def _reset_read_caches():
     market_data_service.invalidate_token_cache()
     live_feed_service.refresh_positions_now()
     live_feed_service._positions_memo["rows"] = None
+    from services import mcx_market_data
+    mcx_market_data._accounts_memo.update(at=0.0, rows=None)
+    mcx_market_data._none_memo["at"] = 0.0
+    mcx_market_data._data_account["id"] = None
     yield

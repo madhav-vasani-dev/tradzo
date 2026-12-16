@@ -560,6 +560,12 @@ def kotak_quantity(lots: int, snap: dict) -> tuple[int, float]:
 # ── Kotak as the crude market-data source ──────────────────────────────────────
 
 _data_account: dict = {"id": None}
+# Firestore read budget: the account list is cached 5 min, and "no usable Kotak account" for 60 s,
+# because live P&L / LTP fallbacks can ask for a handle every few seconds.
+_accounts_memo: dict = {"at": 0.0, "rows": None}
+_none_memo: dict = {"at": 0.0}
+_ACCOUNTS_TTL = 300.0
+_NONE_TTL = 60.0
 
 
 async def kotak_data_handle() -> str | None:
@@ -569,14 +575,24 @@ async def kotak_data_handle() -> str | None:
     an Upstox login. Prefers an account with a fresh session already cached (no new login);
     otherwise logs one in. Remembers the account that worked. None if no Kotak account works.
     """
+    import time as _t
     from services import firebase_service, kotak_service
-    try:
-        accounts = [a for a in firebase_service.list_broker_accounts()
-                    if a.get("broker") == "kotak" and a.get("isConnected")]
-    except Exception as exc:  # noqa: BLE001
-        log.warning("Could not list Kotak accounts for crude data: %s", exc)
+    now = _t.monotonic()
+    if _none_memo["at"] and now - _none_memo["at"] < _NONE_TTL:
         return None
+    if _accounts_memo["rows"] is not None and now - _accounts_memo["at"] < _ACCOUNTS_TTL:
+        accounts = list(_accounts_memo["rows"])
+    else:
+        try:
+            accounts = [a for a in firebase_service.list_broker_accounts()
+                        if a.get("broker") == "kotak" and a.get("isConnected")]
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Could not list Kotak accounts for market data: %s", exc)
+            _none_memo["at"] = now
+            return None
+        _accounts_memo.update(at=now, rows=list(accounts))
     if not accounts:
+        _none_memo["at"] = now
         return None
     # Order: the account that worked last, then accounts without a login error.
     accounts.sort(key=lambda a: (a["id"] != _data_account["id"], bool(a.get("lastLoginError"))))
@@ -591,7 +607,8 @@ async def kotak_data_handle() -> str | None:
             _data_account["id"] = a["id"]
             return sess.to_handle()
         except Exception as exc:  # noqa: BLE001
-            log.warning("Kotak account %s unusable for crude data: %s", a["id"], exc)
+            log.warning("Kotak account %s unusable for market data: %s", a["id"], exc)
+    _none_memo["at"] = _t.monotonic()
     return None
 
 

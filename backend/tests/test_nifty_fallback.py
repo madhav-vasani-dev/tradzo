@@ -166,3 +166,13 @@ def test_nifty_entry_is_placed_with_upstox_token_rejected(base, fallback, monkey
     started = next(l for l in store["logs"] if l.get("action") == "entry_started" or
                    "entry —" in str(l.get("message", "")))
     assert "fallback" in str(started.get("message"))
+
+
+def test_kotak_account_lookup_respects_the_firestore_read_budget(monkeypatch):
+    """Live P&L asks for a Kotak handle every few seconds: Firestore is read at most once a minute."""
+    from services import firebase_service as fbs, mcx_market_data as mcx
+    reads = []
+    monkeypatch.setattr(fbs, "list_broker_accounts", lambda: reads.append(1) or [])
+    for _ in range(20):
+        assert run(mcx.kotak_data_handle()) is None
+    assert len(reads) == 1
