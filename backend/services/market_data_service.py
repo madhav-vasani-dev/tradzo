@@ -14,6 +14,7 @@ import logging
 import math
 from datetime import datetime, date, timedelta
 
+import asyncio
 import httpx
 import pytz
 
@@ -37,6 +38,11 @@ _expiry_cache: dict[str, date] = {}     # today's IST date -> chosen expiry
 
 def _today_ist() -> date:
     return datetime.now(IST).date()
+
+
+# An Upstox call slower than this is abandoned for the fallback sources, so a hung Upstox
+# response can never push the 12:00 entry late.
+UPSTOX_TIME_LIMIT = 3.0
 
 
 def pick_nearest_expiry(expiries: list[date], today: date) -> date | None:
@@ -103,13 +109,21 @@ async def get_nearest_expiry(access_token: str | None = None, *, refresh: bool =
 
     expiry: date | None = None
     try:
-        expiry = pick_nearest_expiry(await get_nifty_expiries(access_token), today)
+        expiry = pick_nearest_expiry(
+            await asyncio.wait_for(get_nifty_expiries(access_token), UPSTOX_TIME_LIMIT), today)
     except Exception as exc:  # noqa: BLE001
-        log.warning("Contract-list expiry lookup failed (%s) - probing option chains instead.", exc)
+        log.warning("Contract-list expiry lookup failed (%s) - using Upstox's public instrument file.",
+                    exc or type(exc).__name__)
     if expiry is None:
+        try:
+            from services import nifty_fallback
+            expiry = await nifty_fallback.nearest_expiry()
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Instrument-file expiry lookup failed (%s) - probing option chains.", exc)
+    if expiry is None and (access_token or _get_market_data_token()):
         expiry = await _probe_expiry_via_chain(access_token, today)
     if expiry is None:
-        raise RuntimeError("Could not determine the Nifty option expiry from Upstox.")
+        raise RuntimeError("Could not determine the Nifty option expiry (Upstox API and instrument file).")
 
     _expiry_cache.clear()
     _expiry_cache[key] = expiry
@@ -223,14 +237,30 @@ def _auth_headers(token: str) -> dict:
 
 
 async def get_nifty_spot(access_token: str | None = None) -> float:
-    """Fetch the current Nifty 50 index LTP via Upstox market-quote LTP API.
+    """Current Nifty 50 index LTP: Upstox (token) first, then Kotak / Upstox public candles.
 
-    Uses the provided token or falls back to the market data source token.
-    Raises RuntimeError if the price cannot be fetched.
+    Raises RuntimeError only if every source fails.
     """
     token = access_token or _get_market_data_token()
-    if not token:
-        raise RuntimeError("No valid access token available for market data.")
+    errors = []
+    if token:
+        try:
+            return await asyncio.wait_for(_upstox_nifty_spot(token), UPSTOX_TIME_LIMIT)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"upstox: {str(exc)[:120] or type(exc).__name__}")
+    else:
+        errors.append("upstox: no market-data token")
+    from services import nifty_fallback
+    try:
+        spot, src = await nifty_fallback.nifty_spot()
+        log.warning("Nifty spot from fallback (%s): %.2f — %s", src, spot, "; ".join(errors))
+        return spot
+    except Exception as exc:  # noqa: BLE001
+        errors.append(f"fallback: {exc}")
+    raise RuntimeError("Nifty spot fetch failed — " + " | ".join(errors))
+
+
+async def _upstox_nifty_spot(token: str) -> float:
 
     url = f"{UPSTOX_BASE}/market-quote/ltp"
     params = {"instrument_key": NIFTY_INDEX_KEY}
@@ -331,9 +361,37 @@ async def get_atm_data(access_token: str | None = None) -> dict:
         "chain":        list,  # the full chain, so the strike can be re-picked on a fresher spot
       }
 
-    Raises RuntimeError if data cannot be fetched.
+    Upstox (token) first, within UPSTOX_TIME_LIMIT; if that fails or is slow, the same snapshot is
+    built from Kotak quotes + Upstox's public instrument file / candles (services/nifty_fallback).
+    Raises RuntimeError only if every source fails.
     """
-    spot = await get_nifty_spot(access_token)
+    token = access_token or _get_market_data_token()
+    errors = []
+    if token:
+        try:
+            return await asyncio.wait_for(_upstox_atm_data(token), UPSTOX_TIME_LIMIT * 2)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"upstox: {str(exc)[:160] or type(exc).__name__}")
+    else:
+        errors.append("upstox: no market-data token")
+    log.warning("Nifty ATM data: Upstox unavailable (%s) — using the fallback sources.", errors[0])
+    from services import nifty_fallback
+    try:
+        expiry = None
+        try:
+            expiry = await get_nearest_expiry(access_token)
+        except Exception:  # noqa: BLE001
+            pass
+        result = await nifty_fallback.atm_data(expiry)
+        result["upstoxError"] = errors[0]
+        return result
+    except Exception as exc:  # noqa: BLE001
+        errors.append(f"fallback: {exc}")
+    raise RuntimeError("Nifty market data unavailable from every source — " + " | ".join(errors))
+
+
+async def _upstox_atm_data(access_token: str) -> dict:
+    spot = await _upstox_nifty_spot(access_token)
     expiry = await get_nearest_expiry(access_token)
 
     chain = await get_option_chain(expiry, access_token)
@@ -359,7 +417,19 @@ async def get_option_ltp(
     instrument_key: str,
     access_token: str | None = None,
 ) -> float:
-    """Fetch the current LTP for a single option instrument (for P&L display)."""
+    """Current LTP for one instrument: Upstox (token), else Kotak / public candles. 0.0 if none."""
+    px = await _upstox_option_ltp(instrument_key, access_token)
+    if px > 0:
+        return px
+    try:
+        from services import nifty_fallback
+        return float((await nifty_fallback.ltps([instrument_key])).get(instrument_key) or 0.0)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Fallback LTP failed for %s: %s", instrument_key, exc)
+        return 0.0
+
+
+async def _upstox_option_ltp(instrument_key: str, access_token: str | None = None) -> float:
     token = access_token or _get_market_data_token()
     if not token:
         return 0.0
@@ -389,6 +459,25 @@ async def get_ltps(instrument_keys: list[str], access_token: str | None = None) 
     keys = [k for k in dict.fromkeys(instrument_keys) if k]
     if not keys:
         return {}
+    out: dict[str, float] = {}
+    err = None
+    try:
+        out = await asyncio.wait_for(_upstox_ltps(keys, access_token), UPSTOX_TIME_LIMIT)
+    except Exception as exc:  # noqa: BLE001
+        err = exc
+    missing = [k for k in keys if k not in out]
+    if missing:
+        try:
+            from services import nifty_fallback
+            out.update(await nifty_fallback.ltps(missing))
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Fallback LTPs failed: %s", exc)
+    if not out and err is not None:
+        raise RuntimeError(f"LTPs unavailable from Upstox ({err}) and from the fallback sources")
+    return out
+
+
+async def _upstox_ltps(keys: list[str], access_token: str | None = None) -> dict[str, float]:
     token = access_token or _get_market_data_token()
     if not token:
         raise RuntimeError("No valid Upstox market-data token (connect the admin Upstox account).")

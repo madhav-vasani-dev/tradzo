@@ -1,0 +1,168 @@
+"""Nifty market data when Upstox fails (16 Dec 2026: Analytics token 401 → 12:00 straddle missed).
+
+Every Nifty data call must fall back: Upstox (token) → Kotak (any connected account) → Upstox's
+public instrument file / intraday candles (no token)."""
+import asyncio
+from datetime import date, datetime
+
+import pytest
+import pytz
+
+from config import settings
+from services import execution_service as ex, kotak_service as ks, market_data_service as md, nifty_fallback as nf
+from tests.test_nifty_and_upstox_mcx import base, _dep  # noqa: F401 — shared order-engine fixture
+
+IST = pytz.timezone("Asia/Kolkata")
+EXP = date(2026, 12, 22)
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def _file_rows():
+    rows = [{"segment": "NSE_EQ", "instrument_type": "EQ", "instrument_key": "NSE_EQ|X", "name": "NIFTY"},
+            {"segment": "NSE_FO", "instrument_type": "CE", "underlying_symbol": "BANKNIFTY",
+             "instrument_key": "NSE_FO|9", "expiry": "2026-12-22", "strike_price": 25000}]
+    for k in range(25500, 26501, 50):
+        for t in ("CE", "PE"):
+            tok = f"{k}{1 if t == 'CE' else 2}"
+            rows.append({"segment": "NSE_FO", "instrument_type": t, "underlying_symbol": "NIFTY",
+                         "instrument_key": f"NSE_FO|{tok}", "exchange_token": tok,
+                         "trading_symbol": f"NIFTY {k} {t} 22 DEC 26", "expiry": "2026-12-22",
+                         "strike_price": k, "lot_size": 65})
+            rows.append({**rows[-1], "instrument_key": f"NSE_FO|N{tok}", "exchange_token": f"N{tok}",
+                         "expiry": "2026-12-29"})
+    return rows
+
+
+@pytest.fixture
+def fallback(monkeypatch):
+    """Upstox token rejected; Kotak quotes and the public instrument file work."""
+    nf._rows_cache.update(day=None, rows=None)
+    rows = nf.parse_nifty_options(_file_rows())
+
+    async def options(force=False):
+        return rows
+    monkeypatch.setattr(nf, "nifty_options", options)
+    monkeypatch.setattr(nf, "_today", lambda: date(2026, 12, 16))
+    md._expiry_cache.clear()
+    monkeypatch.setattr(md, "_today_ist", lambda: date(2026, 12, 16))
+    monkeypatch.setattr(md, "_get_market_data_token", lambda: "BAD_TOKEN")
+
+    async def upstox_401(*a, **k):
+        raise RuntimeError('Nifty spot fetch failed: 401 {"errorCode":"UDAPI100050"}')
+    for name in ("_upstox_nifty_spot", "_upstox_atm_data", "get_nifty_expiries", "_upstox_ltps"):
+        monkeypatch.setattr(md, name, upstox_401)
+
+    async def no_ltp(*a, **k):
+        return 0.0
+    monkeypatch.setattr(md, "_upstox_option_ltp", no_ltp)
+
+    async def handle():
+        return "KOTAK_HANDLE"
+    monkeypatch.setattr(nf, "_kotak_handle", handle)
+    quotes = {"nse_cm|Nifty 50": 26012.4}
+    for k in range(25500, 26501, 50):
+        quotes[f"nse_fo|{k}1"] = 100.0 + (26000 - k) / 10      # CE
+        quotes[f"nse_fo|{k}2"] = 100.0 - (26000 - k) / 10      # PE
+    calls = []
+
+    async def quotes_ltp(h, syms):
+        calls.append(list(syms))
+        return {s: quotes[s] for s in syms if s in quotes}
+    monkeypatch.setattr(ks, "quotes_ltp", quotes_ltp)
+
+    async def no_public(key, client=None):
+        raise AssertionError("public candles should not be needed when Kotak answers")
+    monkeypatch.setattr(nf, "public_last_close", no_public)
+    return quotes, calls
+
+
+def test_parse_keeps_only_nifty_index_options():
+    rows = nf.parse_nifty_options(_file_rows())
+    assert rows and all(r["key"].startswith("NSE_FO|") and r["type"] in ("CE", "PE") for r in rows)
+    assert not any(r["key"] == "NSE_FO|9" for r in rows)                     # BANKNIFTY excluded
+    assert nf.nearest_expiry_from(rows, date(2026, 12, 16)) == EXP
+
+
+def test_atm_data_falls_back_when_upstox_rejects_the_token(fallback):
+    d = run(md.get_atm_data())
+    assert d["spot"] == 26012.4 and d["atm_strike"] == 26000 and d["expiry"] == "2026-12-22"
+    assert (d["ce_key"], d["pe_key"]) == ("NSE_FO|260001", "NSE_FO|260002")
+    assert d["ce_ltp"] == 100.0 and d["pe_ltp"] == 100.0
+    assert "fallback" in d["source"] and "401" in d["upstoxError"]
+    assert any(r["strike_price"] == 26050 for r in d["chain"])               # strike can still be re-picked
+
+
+def test_atm_data_without_any_upstox_token(fallback, monkeypatch):
+    monkeypatch.setattr(md, "_get_market_data_token", lambda: None)
+    d = run(md.get_atm_data())
+    assert d["atm_strike"] == 26000 and "no market-data token" in d["upstoxError"]
+
+
+def test_hung_upstox_is_abandoned_in_time(fallback, monkeypatch):
+    monkeypatch.setattr(md, "UPSTOX_TIME_LIMIT", 0.05)
+
+    async def hang(*a, **k):
+        await asyncio.sleep(30)
+    monkeypatch.setattr(md, "_upstox_atm_data", hang)
+    monkeypatch.setattr(md, "get_nifty_expiries", hang)
+    import time
+    start = time.monotonic()
+    d = run(md.get_atm_data())
+    assert d["atm_strike"] == 26000 and time.monotonic() - start < 2
+
+
+def test_spot_and_ltps_fall_back(fallback):
+    assert run(md.get_nifty_spot()) == 26012.4
+    assert run(md.get_option_ltp("NSE_FO|259001")) == 110.0
+    assert run(md.get_ltps(["NSE_FO|260001", "NSE_FO|260002"])) == {"NSE_FO|260001": 100.0,
+                                                                    "NSE_FO|260002": 100.0}
+
+
+def test_public_candles_when_kotak_is_unavailable(fallback, monkeypatch):
+    async def no_handle():
+        return None
+    monkeypatch.setattr(nf, "_kotak_handle", no_handle)
+    prices = {"NSE_INDEX|Nifty 50": 25987.0, "NSE_FO|260001": 120.0, "NSE_FO|260002": 80.0}
+
+    async def public(key, client=None):
+        return prices.get(key, 50.0)
+    monkeypatch.setattr(nf, "public_last_close", public)
+    d = run(md.get_atm_data())
+    assert d["spot"] == 25987.0 and d["atm_strike"] == 26000
+    assert d["ce_ltp"] == 120.0 and d["pe_ltp"] == 80.0 and "upstox-public-candle" in d["source"]
+
+
+def test_every_source_failing_raises_one_clear_error(fallback, monkeypatch):
+    async def no_handle():
+        return None
+    monkeypatch.setattr(nf, "_kotak_handle", no_handle)
+
+    async def public(key, client=None):
+        return 0.0
+    monkeypatch.setattr(nf, "public_last_close", public)
+    with pytest.raises(RuntimeError) as e:
+        run(md.get_atm_data())
+    assert "every source" in str(e.value) and "401" in str(e.value)
+
+
+def test_nifty_entry_is_placed_with_upstox_token_rejected(base, fallback, monkeypatch):
+    """The 16 Dec failure, replayed: the 12:00 entry now goes through on fallback data."""
+    store = base
+    fb = ex.firebase_service
+    monkeypatch.setattr(fb, "list_deployments_by_status", lambda st: [_dep("upstox")] if st == "ready" else [])
+    monkeypatch.setattr(ex, "_accounts_by_id", lambda: {"acc1": {"id": "acc1", "broker": "upstox",
+                                                                 "isConnected": True}})
+    monkeypatch.setattr(ex, "_users_by_id", lambda: {"u1": {"paperTrading": False}})
+    monkeypatch.setattr(ex, "_get_token", lambda acc: "USER_UPSTOX_TOKEN")      # the user's own login
+    monkeypatch.setattr(settings, "order_style", "market")
+    monkeypatch.setattr(settings, "entry_spot_refresh_lead_seconds", 0)
+    s = run(ex.execute_entry(entry_time=datetime.now(IST).strftime("%H:%M")))
+    assert s["placed"] == 2 and s["failed"] == 0, store["logs"][-3:]
+    keys = sorted(p["instrumentKey"] for p in store["positions"].values())
+    assert keys == ["NSE_FO|260001", "NSE_FO|260002"]
+    started = next(l for l in store["logs"] if l.get("action") == "entry_started" or
+                   "entry —" in str(l.get("message", "")))
+    assert "fallback" in str(started.get("message"))

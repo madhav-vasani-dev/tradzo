@@ -58,15 +58,19 @@ def symbol_for_key(key: str) -> str | None:
 
 
 def _token() -> str:
+    """The Upstox market-data token, or "" — candles don't need one (see _get_json)."""
     from services import market_data_service
-    tok = market_data_service._get_market_data_token()
-    if not tok:
-        raise RuntimeError("No valid Upstox market-data token — connect/refresh the admin Upstox account.")
-    return tok
+    try:
+        return market_data_service._get_market_data_token() or ""
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def _headers(token: str) -> dict:
-    return {"accept": "application/json", "Authorization": f"Bearer {token}"}
+    h = {"accept": "application/json", "User-Agent": "Tradzo/1.0"}
+    if token:
+        h["Authorization"] = f"Bearer {token}"
+    return h
 
 
 def _enc(key: str) -> str:
@@ -211,7 +215,12 @@ def build_snapshot(symbol: str, intraday_rows: list, quote: dict | None, now: da
 # ── Upstox calls ──────────────────────────────────────────────────────────────
 
 async def _get_json(client: httpx.AsyncClient, url: str, token: str, params: dict | None = None) -> dict:
+    """GET an Upstox V3 URL. Candle URLs (historical / intraday) work without a token, so a missing
+    or rejected token is retried anonymously there (16 Dec 2026: Analytics token rejected)."""
+    candles = "/historical-candle/" in url
     resp = await client.get(url, headers=_headers(token), params=params)
+    if candles and token and resp.status_code in (401, 403):
+        resp = await client.get(url, headers=_headers(""), params=params)
     body = resp.json() if resp.content else {}
     if resp.status_code != 200:
         raise RuntimeError(f"Upstox {url.split('/v3/')[-1][:60]} → HTTP {resp.status_code}: {str(body)[:200]}")
@@ -255,7 +264,8 @@ async def snapshots(symbols: tuple[str, ...] = vw.SYMBOLS, now: datetime | None 
     as_of = (now or datetime.now(IST)).astimezone(IST)
     quotes = results[0] if not isinstance(results[0], BaseException) else {}
     if isinstance(results[0], BaseException):
-        log.warning("VWAP: OHLC quotes failed: %s", results[0])
+        log.warning("VWAP: Upstox OHLC quotes failed (%s) — live prices from Kotak.", results[0])
+        quotes = await _kotak_quotes(symbols)
     out: dict[str, StockSnapshot] = {}
     errors = []
     if all(isinstance(r, list) and not r for r in results[1:]) and not quotes:
@@ -276,6 +286,22 @@ async def snapshots(symbols: tuple[str, ...] = vw.SYMBOLS, now: datetime | None 
     if not out:
         raise RuntimeError("VWAP market data unavailable: " + "; ".join(errors or ["no data"]))
     return out
+
+
+async def _kotak_quotes(symbols: tuple[str, ...]) -> dict[str, dict]:
+    """{upstox_key: {"last_price": ltp}} from Kotak (any connected account); {} if unavailable."""
+    from services import kotak_service as ks, mcx_market_data
+    try:
+        handle = mcx_market_data.cached_data_handle() or await mcx_market_data.kotak_data_handle()
+        if not handle:
+            return {}
+        instr = await instruments()
+        by_neo = {f"nse_cm|{instr[s]['token']}": s for s in symbols if instr.get(s, {}).get("token")}
+        data = await ks.quotes_ltp(handle, list(by_neo))
+        return {upstox_key(by_neo[n]): {"last_price": px} for n, px in data.items() if n in by_neo and px > 0}
+    except Exception as exc:  # noqa: BLE001
+        log.warning("VWAP: Kotak quotes failed: %s", exc)
+        return {}
 
 
 # ── Monthly quantity basis: first trading day's 09:15 open ─────────────────────

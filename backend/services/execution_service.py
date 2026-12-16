@@ -393,7 +393,41 @@ def pre_entry_check() -> dict:
     log.info("Pre-entry check: %s/%s ready.", ready, ready + skipped)
     _log("pre_entry_check", f"Pre-entry check: {ready} ready, {skipped} skipped.", "info",
          date_str=today, metadata=summary)
+    if ready:
+        summary["marketData"] = _check_nifty_market_data(today)
     return summary
+
+
+def _check_nifty_market_data(today: str) -> str:
+    """11:55: prove a Nifty price source works and warm the fallback, so 12:00 never waits on it.
+
+    Downloads Upstox's public instrument file (needed by the fallback; too slow to fetch at T-6s),
+    then reads the ATM snapshot through the normal path (Upstox → Kotak → public candles) and
+    logs which source answered. An error here gives ~5 minutes to fix it before the entry.
+    """
+    from services import kotak_service, nifty_fallback
+
+    async def _probe():
+        try:
+            await nifty_fallback.nifty_options()
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Nifty fallback instrument file unavailable: %s", exc)
+        return await market_data_service.get_atm_data()
+    try:
+        data = kotak_service.run_sync(_probe())
+    except Exception as exc:  # noqa: BLE001
+        _log("market_data", f"Nifty market data NOT available from any source at pre-check: {exc}",
+             "error", date_str=today)
+        return "unavailable"
+    source = data.get("source") or "upstox"
+    if source != "upstox":
+        _log("market_data",
+             f"Nifty pre-check: Upstox market data failed ({data.get('upstoxError', '')[:160]}) — the 12:00 entry "
+             f"will use {source}. Spot {data['spot']:.2f}, ATM {data['atm_strike']}, expiry {data['expiry']}.",
+             "warning", date_str=today)
+    else:
+        log.info("Nifty pre-check: Upstox market data OK (spot %.2f).", data["spot"])
+    return source
 
 
 # ── 12:00 — Execute entry (job runs at 11:59:45, orders fire at 12:00:00) ─────
@@ -714,7 +748,8 @@ async def execute_entry(entry_time: str = NIFTY_ENTRY_TIME) -> dict:
     _log(
         "entry_started",
         f"{entry_time} entry — Nifty {atm_data['atm_strike']} "
-        f"CE+PE | expiry {atm_data['expiry']} | paper={paper_global}",
+        f"CE+PE | expiry {atm_data['expiry']} | paper={paper_global}"
+        + (f" | data: {atm_data['source']}" if atm_data.get("source") else ""),
         "info",
         date_str=today,
         paper=paper_global,
