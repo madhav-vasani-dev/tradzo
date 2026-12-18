@@ -1,6 +1,6 @@
 {
   "configVersion": 1,
-  "timestamp": 1797619527148,
+  "timestamp": 1797619980337,
   "index": "/tradzo/index.html",
   "assetGroups": [
     {
@@ -60,11 +60,11 @@
         "/tradzo/favicon.ico",
         "/tradzo/firebase-messaging-sw.js",
         "/tradzo/index.html",
-        "/tradzo/main-4246NU6S.js",
+        "/tradzo/main-HTSYESYF.js",
         "/tradzo/manifest.json",
         "/tradzo/manifest.webmanifest",
         "/tradzo/polyfills-B6TNHZQ6.js",
-        "/tradzo/styles-EDZ4P54K.css"
+        "/tradzo/styles-YMQ6LGMB.css"
       ],
       "patterns": []
     },
@@ -148,7 +148,7 @@
     "/tradzo/chunk-ZJOVMF3Z.js": "2d1e62917bceca335576406ea93ad3c22329d63c",
     "/tradzo/chunk-ZJVK4Z4W.js": "779cffc168a6aaa1735c9f6216f35ba70d2edb20",
     "/tradzo/favicon.ico": "40178e5486840b29fc98885d6e2be46597e81489",
-    "/tradzo/firebase-messaging-sw.js": "abbf60e36b2ba26a1d74c5431fbca1fafad7f384",
+    "/tradzo/firebase-messaging-sw.js": "58b099d4adc43a666cb008c897abb5d51b010294",
     "/tradzo/icons/apple-touch-icon.png": "4bfd5248b5947b97b030cdae92e819c68e9a35da",
     "/tradzo/icons/favicon-16x16.png": "a3a3b0f4328a8e90784d69dd12b74f0a7f8a065c",
     "/tradzo/icons/favicon-32x32.png": "b13cc50d8fd97db4bfd967bb906a4313fa6f9f9e",
@@ -166,12 +166,12 @@
     "/tradzo/icons/icon-64x64.png": "576172be0502f1d32d59545b8681f24b901b2555",
     "/tradzo/icons/icon-72x72.png": "2012e99d9d82afe87f4b8e492f433aa496706392",
     "/tradzo/icons/icon-96x96.png": "7fe45fdcc4d239491c1380428a1721844726c4e3",
-    "/tradzo/index.html": "f7c60e628d0268dbb977e4155c609fa79c380179",
-    "/tradzo/main-4246NU6S.js": "04892ba6c06e5413c99f050f0a82a156a698e0b0",
+    "/tradzo/index.html": "27998d4f7aad339141ab9e00f27778b2c07bd268",
+    "/tradzo/main-HTSYESYF.js": "afcf4d96be97fa22559c160de3f9a4209fc6cc54",
     "/tradzo/manifest.json": "8e351c3dda56914ec83a6a35ea70deb666f78794",
     "/tradzo/manifest.webmanifest": "8e351c3dda56914ec83a6a35ea70deb666f78794",
     "/tradzo/polyfills-B6TNHZQ6.js": "bf76ac291d7f51c1139b7edcf86b359a30c08c64",
-    "/tradzo/styles-EDZ4P54K.css": "947f7e25234fc27a21fd1384f37ee475f5b58ff2"
+    "/tradzo/styles-YMQ6LGMB.css": "c47d18d697743010085b06de62159d6f469c81fe"
   },
   "navigationUrls": [
     {

@@ -23,8 +23,10 @@ firebase.messaging();
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const data = event.notification.data || {};
-  const link = (data.FCM_MSG && data.FCM_MSG.data && data.FCM_MSG.data.link) || data.link || '/dashboard';
-  const target = new URL(link, self.location.origin).href;
+  const link = (data.FCM_MSG && data.FCM_MSG.data && data.FCM_MSG.data.link) || data.link || 'dashboard';
+  // Registration scope is <app base>/firebase-cloud-messaging-push-scope; derive the app base from it.
+  const base = self.registration.scope.replace(/firebase-cloud-messaging-push-scope\/?$/, '');
+  const target = /^https?:/.test(link) ? link : new URL(link.replace(/^\//, ''), base).href;
   event.waitUntil(
     clients.matchAll({ type: 'window', includeUncontrolled: true }).then((wins) => {
       for (const w of wins) {
