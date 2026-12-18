@@ -1,0 +1,1 @@
+var o="BD_Xxd4FyVdGslcmEMRLODnwaWCTa1OcJ4_-ZR3IpFflq4woNithbZVFdZsWxcI98g65q0PIZCPVNLAav7VntSY",t=typeof window<"u"&&(window.location.hostname==="localhost"||window.location.hostname==="127.0.0.1")?"http://localhost:8000":"https://tradzo-backend.duckdns.org";export{o as a,t as b};
