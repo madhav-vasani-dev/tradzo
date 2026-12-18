@@ -35,6 +35,31 @@
 
   <!-- Footer -->
   <div class="sidebar-footer">
+    @if (push.supported()) {
+      <div class="push-box">
+        @if (!push.enabled()) {
+          <button type="button" class="push-btn" [disabled]="push.busy() || push.permission() === 'denied'"
+                  (click)="push.enable()">
+            <i class="pi pi-bell"></i>
+            <span>{{ push.permission() === 'denied' ? 'Notifications blocked in browser' : 'Turn on notifications' }}</span>
+          </button>
+        } @else {
+          <div class="push-head"><i class="pi pi-bell"></i><span>Notifications on</span></div>
+          <label class="push-opt"><input type="checkbox" [checked]="push.prefs().trades"
+                 (change)="push.setPref('trades', $any($event.target).checked)" /> Trades &amp; P&amp;L</label>
+          <label class="push-opt"><input type="checkbox" [checked]="push.prefs().alerts"
+                 (change)="push.setPref('alerts', $any($event.target).checked)" /> Errors &amp; broker alerts</label>
+          @if (authService.isAdmin$ | async) {
+            <label class="push-opt"><input type="checkbox" [checked]="push.prefs().admin"
+                   (change)="push.setPref('admin', $any($event.target).checked)" /> Admin system alerts</label>
+          }
+          <div class="push-actions">
+            <button type="button" (click)="push.sendTest()">Send test</button>
+            <button type="button" (click)="push.disable()" [disabled]="push.busy()">Turn off</button>
+          </div>
+        }
+      </div>
+    }
     <div class="version-tag">v1.0 · Phase 1</div>
   </div>
 </div>

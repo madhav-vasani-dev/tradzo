@@ -46,3 +46,9 @@ def log_activity(
         firebase_service.add_activity_log(payload)
     except Exception as exc:  # noqa: BLE001 — logging must not raise
         logger.warning("Could not write activity log (%s): %s", type, exc)
+    # Web push (best-effort, queued on a background pool; never blocks or raises).
+    try:
+        from services import push_service
+        push_service.notify_activity(payload)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Push hook failed (%s): %s", type, exc)

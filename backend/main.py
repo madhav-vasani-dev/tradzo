@@ -10,7 +10,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from config import settings
-from routers import admin, broker, deployments, execution, health, seasonality
+from routers import admin, broker, deployments, execution, health, notifications, seasonality
 from scheduler import shutdown_scheduler, start_scheduler
 from services import firebase_service, live_feed_service
 
@@ -67,6 +67,7 @@ app.include_router(execution.router)
 app.include_router(deployments.router)
 app.include_router(admin.router)
 app.include_router(seasonality.router)
+app.include_router(notifications.router)
 
 
 @app.get("/")

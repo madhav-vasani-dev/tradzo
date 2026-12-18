@@ -10,6 +10,7 @@ import { Auth } from '@angular/fire/auth';
 import { Subscription } from 'rxjs';
 import { SidebarComponent } from './pages/sidebar/sidebar.component';
 import { StrategyService } from './core/services/strategy.service';
+import { PushService } from './core/services/push.service';
 import { PwaInstallPromptComponent } from './shared/components/pwa-install-prompt/pwa-install-prompt.component';
 
 @Component({
@@ -22,6 +23,7 @@ export class AppComponent implements OnInit, OnDestroy {
   private router = inject(Router);
   private auth = inject(Auth);
   private strategyService = inject(StrategyService);
+  private push = inject(PushService);
 
   sidebarVisible = false;
   desktopSidebarVisible = true;
@@ -103,6 +105,7 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   async logout() {
+    await this.push.unregisterCurrent();   // stop pushes to this device for the outgoing account
     await this.auth.signOut();
     localStorage.removeItem('sessionExpiry');
     this.router.navigate(['/auth']);
