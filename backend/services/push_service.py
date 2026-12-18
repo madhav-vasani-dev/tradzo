@@ -16,6 +16,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
 
+from config import settings
 from services import firebase_service
 
 log = logging.getLogger("tradzo.push")
@@ -155,6 +156,13 @@ def set_prefs(uid: str, prefs: dict) -> dict:
 
 # ── Sending ─────────────────────────────────────────────────────────────────
 
+def _abs(path: str) -> str:
+    """Absolute URL under the deployed frontend (it lives under /tradzo/ on GitHub Pages)."""
+    if path.startswith("http"):
+        return path
+    return settings.frontend_base_url.rstrip("/") + "/" + path.lstrip("/")
+
+
 def send_to_user(uid: str, title: str, body: str, *, link: str = "/dashboard",
                  tag: Optional[str] = None) -> int:
     """Send to every device of `uid`. Returns the number of successful deliveries."""
@@ -166,12 +174,12 @@ def send_to_user(uid: str, title: str, body: str, *, link: str = "/dashboard",
     msg = messaging.MulticastMessage(
         tokens=tokens,
         notification=messaging.Notification(title=title, body=body[:300]),
-        data={"link": link, "tag": tag or ""},
+        data={"link": _abs(link), "tag": tag or ""},
         webpush=messaging.WebpushConfig(
             headers={"Urgency": "high", "TTL": "3600"},
             notification=messaging.WebpushNotification(
-                icon="/icons/icon-192x192.png", badge="/icons/icon-96x96.png", tag=tag),
-            fcm_options=messaging.WebpushFCMOptions(link=link),
+                icon=_abs("icons/icon-192x192.png"), badge=_abs("icons/icon-96x96.png"), tag=tag),
+            fcm_options=messaging.WebpushFCMOptions(link=_abs(link)),
         ),
     )
     resp = messaging.send_each_for_multicast(msg)

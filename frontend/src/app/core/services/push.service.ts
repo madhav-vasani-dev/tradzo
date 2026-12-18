@@ -8,8 +8,9 @@ import { AuthService } from './auth.service';
 
 export interface PushPrefs { trades: boolean; alerts: boolean; admin: boolean; }
 
-const SW_URL = '/firebase-messaging-sw.js';
-const SW_SCOPE = '/firebase-cloud-messaging-push-scope';
+// The app is served under a sub-path on GitHub Pages (/tradzo/), so resolve against <base href>.
+const SW_URL = new URL('firebase-messaging-sw.js', document.baseURI).pathname;
+const SW_SCOPE = new URL('firebase-cloud-messaging-push-scope', document.baseURI).pathname;
 const TOKEN_KEY = 'tradzo.fcmToken';
 
 /**
