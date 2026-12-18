@@ -841,6 +841,7 @@ async def _fire_and_protect(staged: list[dict], all_orders: list[dict], target: 
         order["sl_error"] = None
         try:
             order["sl_price"] = item["strategy"].calculate_sl_price(order["fill_price"])
+            limit_fn = getattr(item["strategy"], "sl_limit_price", None)   # e.g. crude: trigger + ₹5
             order["sl_result"] = await order_service.place_sl_market(
                 access_token=item["access_token"],
                 instrument_key=order["instrument_key"],
@@ -850,6 +851,7 @@ async def _fire_and_protect(staged: list[dict], all_orders: list[dict], target: 
                 paper=item["paper"],
                 broker=item["broker"],
                 exchange=order.get("exchange", "NSE"),
+                limit_price=limit_fn(order["sl_price"]) if limit_fn else None,
             )
         except Exception as exc:  # noqa: BLE001 — recorded below as an unprotected leg
             log.error("Stop-loss placement failed for %s: %s", order.get("symbol"), exc)
@@ -1180,6 +1182,11 @@ async def _rearm_sl_after_failed_exit(pos: dict, access_token: str, broker: str,
         if trigger <= 0:
             return None
         trigger = order_service._round_up_tick(trigger, order_service.tick_for(_exchange(pos)))
+        limit_fn = None
+        try:
+            limit_fn = getattr(get_strategy(pos.get("strategyCode") or ""), "sl_limit_price", None)
+        except Exception:  # noqa: BLE001 — unknown code: keep the default protective limit
+            pass
         res = await order_service.place_sl_market(
             access_token=access_token,
             instrument_key=pos["instrumentKey"],
@@ -1189,6 +1196,7 @@ async def _rearm_sl_after_failed_exit(pos: dict, access_token: str, broker: str,
             paper=False,
             broker=broker,
             exchange=_exchange(pos),
+            limit_price=limit_fn(trigger) if limit_fn else None,
         )
         position_service.update_position(pos["id"], {"slOrderId": res["order_id"], "slPrice": trigger})
         return res["order_id"]

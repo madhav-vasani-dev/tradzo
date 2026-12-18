@@ -8,7 +8,7 @@ Contract : nearest monthly option expiry after today. NO trade on the options ex
            On the days after options expiry up to the futures expiry, the ATM is taken from the
            current- or next-month futures, whichever gives the more balanced CE/PE (decided 15:25).
 Stop-loss: 20 % above each leg's actual fill price, rounded UP to the next whole rupee,
-           placed at the broker as a BUY stop-LIMIT
+           placed at the broker as a BUY stop-LIMIT with its limit ₹5 above the trigger
            (MCX options take no stop-market orders) right after the entry fills.
 Exit     : 23:24:00 IST in US summer time (MCX closes 23:30), 23:50:00 IST in US winter time
            (MCX closes 23:55) — cancel the open stop-losses and buy back whatever is still open.
@@ -32,6 +32,7 @@ class CrudeOilMiniStraddleStrategy(BaseStrategy):
     LOT_SIZE = 1                 # legs are sized in lots; the engine converts per broker
     UNITS_PER_LOT = 10           # barrels per CRUDEOILM lot
     STOP_LOSS_PCT = 20.0         # 20 % above entry triggers SL for each short leg
+    SL_LIMIT_GAP = 5.0           # stop-limit: limit price = trigger + ₹5
     EXCHANGE = "MCX"
     UNDERLYING = "CRUDEOILM"
     PRICE_TICK = 0.10            # stop/limit prices kept on a 10-paise grid (valid for 0.05 & 0.10 ticks)
@@ -50,6 +51,10 @@ class CrudeOilMiniStraddleStrategy(BaseStrategy):
         """
         raw = entry_price * (1 + self.STOP_LOSS_PCT / 100)
         return float(math.ceil(round(raw, 6)))
+
+    def sl_limit_price(self, trigger_price: float) -> float:
+        """Limit price of the BUY stop-limit: a fixed ₹5 above the trigger (e.g. 183 → 188)."""
+        return round(float(trigger_price) + self.SL_LIMIT_GAP, 2)
 
     def get_square_off_order(self, position: dict) -> dict:
         """Square-off is a protected BUY limit placed by order_service (MCX takes no market

@@ -81,6 +81,8 @@ def test_strategy_rules():
     assert s.calculate_sl_price(152.35) == 183.0      # 182.82 → up to whole rupee
     assert s.calculate_sl_price(100) == 120.0         # already whole: unchanged
     assert s.calculate_sl_price(140.01) == 169.0      # 168.012 → 169 (never down)
+    assert s.sl_limit_price(183.0) == 188.0           # stop-limit: limit = trigger + ₹5
+    assert not hasattr(get_strategy("NIFTY_STRADDLE"), "sl_limit_price")   # Nifty unchanged
     legs = s.get_entry_legs({}, 6100, "2026-10-15", 2)
     assert [(l["optionType"], l["quantity"]) for l in legs] == [("CE", 2), ("PE", 2)]
 
@@ -247,7 +249,7 @@ def test_kotak_entry_then_exit(env):
     assert {o["sym"] for o in sells} == {"CRUDEOILM26OCT6100CE", "CRUDEOILM26OCT6100PE"}
     assert all(o["side"] == "SELL" and o["qty"] == 2 for o in sells)          # 2 lots, mktLot 1
     ce_sl = next(o for o in sls if o["sym"].endswith("CE"))
-    assert ce_sl["side"] == "BUY" and ce_sl["trigger"] == 183.0 and ce_sl["price"] == 201.3
+    assert ce_sl["side"] == "BUY" and ce_sl["trigger"] == 183.0 and ce_sl["price"] == 188.0   # limit = trigger + ₹5
 
     pos = sorted(store["positions"].values(), key=lambda p: p["optionType"])
     assert [p["exchange"] for p in pos] == ["MCX", "MCX"]
