@@ -2,7 +2,6 @@ import { Component, inject } from '@angular/core';
 import { CommonModule, AsyncPipe } from '@angular/common';
 import { RouterModule } from '@angular/router';
 import { AuthService } from '../../core/services/auth.service';
-import { PushService } from '../../core/services/push.service';
 
 interface MenuItem {
   label: string;
@@ -20,7 +19,6 @@ interface MenuItem {
 })
 export class SidebarComponent {
   authService = inject(AuthService);
-  push = inject(PushService);
 
   mainMenuItems: MenuItem[] = [
     { label: 'Dashboard',       icon: 'pi pi-objects-column', route: '/dashboard' },

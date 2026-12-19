@@ -19,6 +19,11 @@ export const routes: Routes = [
     canActivate: [authGuard]
   },
   {
+    path: 'settings',
+    loadComponent: () => import('./pages/settings/settings.component').then(m => m.SettingsComponent),
+    canActivate: [authGuard]
+  },
+  {
     path: 'strategies',
     loadComponent: () => import('./pages/strategies/strategies.component').then(m => m.StrategiesComponent),
     canActivate: [authGuard]

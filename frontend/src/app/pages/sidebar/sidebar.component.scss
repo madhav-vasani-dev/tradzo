@@ -132,26 +132,6 @@
   border-top: 1px solid $border-default;
   flex-shrink: 0;
 
-  .push-box {
-    margin-bottom: 0.6rem;
-    font-size: 0.78rem;
-    color: $text-muted;
-
-    .push-btn, .push-actions button {
-      background: transparent;
-      border: 1px solid $border-default;
-      border-radius: 6px;
-      color: inherit;
-      cursor: pointer;
-      font: inherit;
-      padding: 0.35rem 0.6rem;
-      &:disabled { opacity: 0.5; cursor: not-allowed; }
-    }
-    .push-btn { display: flex; gap: 0.5rem; align-items: center; width: 100%; }
-    .push-head { display: flex; gap: 0.5rem; align-items: center; margin-bottom: 0.3rem; font-weight: 600; }
-    .push-opt { display: flex; gap: 0.4rem; align-items: center; padding: 0.15rem 0; cursor: pointer; }
-    .push-actions { display: flex; gap: 0.4rem; margin-top: 0.4rem; }
-  }
 
   .version-tag {
     font-size: 0.7rem;

@@ -1,0 +1,31 @@
+@use '../../../theme/theme-variables' as *;
+
+.settings-page { max-width: 720px; margin: 0 auto; }
+.settings-title { margin: 0 0 1.25rem; }
+
+.settings-card {
+  border: 1px solid $border-default;
+  border-radius: 12px;
+  padding: 1.25rem;
+
+  .card-head {
+    display: flex; gap: 0.9rem; align-items: flex-start; margin-bottom: 1rem;
+    > i { font-size: 1.25rem; margin-top: 0.2rem; color: #00E5FF; }
+    h3 { margin: 0 0 0.2rem; }
+    p { margin: 0; color: $text-muted; font-size: 0.85rem; }
+  }
+  .opt {
+    display: flex; gap: 0.7rem; align-items: flex-start; padding: 0.6rem 0; cursor: pointer;
+    input { margin-top: 0.25rem; }
+    span { display: flex; flex-direction: column; }
+    small { color: $text-muted; }
+  }
+  .actions { display: flex; flex-wrap: wrap; gap: 0.6rem; margin-top: 1rem; }
+  .btn {
+    background: transparent; border: 1px solid $border-default; border-radius: 8px;
+    color: inherit; cursor: pointer; font: inherit; padding: 0.5rem 0.9rem;
+    &.primary { background: #00E5FF; color: #0B0F19; border-color: #00E5FF; font-weight: 600; }
+    &:disabled { opacity: 0.5; cursor: not-allowed; }
+  }
+  .note { color: $text-muted; font-size: 0.85rem; margin: 0.75rem 0 0; &.warn { color: #ffb74d; } }
+}

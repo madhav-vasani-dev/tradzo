@@ -1,0 +1,44 @@
+<div class="settings-page">
+  <h2 class="settings-title">Settings</h2>
+
+  <section class="settings-card">
+    <div class="card-head">
+      <i class="pi pi-bell"></i>
+      <div>
+        <h3>Notifications</h3>
+        <p>Push alerts on this device for your trades and problems that need attention.</p>
+      </div>
+    </div>
+
+    @if (!push.supported()) {
+      <p class="note">
+        Notifications aren't available in this browser. On iPhone, install Tradzo to your Home Screen
+        (iOS 16.4 or later) and open it from there.
+      </p>
+    } @else if (!push.enabled()) {
+      <button type="button" class="btn primary" [disabled]="push.busy() || push.permission() === 'denied'"
+              (click)="push.enable()">
+        Turn on notifications
+      </button>
+      @if (push.permission() === 'denied') {
+        <p class="note warn">Notifications are blocked for this site. Allow them in your browser's site settings, then reload.</p>
+      }
+    } @else {
+      <label class="opt"><input type="checkbox" [checked]="push.prefs().trades"
+             (change)="push.setPref('trades', $any($event.target).checked)" />
+        <span><b>Trades &amp; P&amp;L</b><small>Orders placed, stop-loss hits, square-offs, signals, day summary</small></span></label>
+      <label class="opt"><input type="checkbox" [checked]="push.prefs().alerts"
+             (change)="push.setPref('alerts', $any($event.target).checked)" />
+        <span><b>Errors &amp; broker alerts</b><small>Failed orders or entries, expired broker sessions</small></span></label>
+      @if (authService.isAdmin$ | async) {
+        <label class="opt"><input type="checkbox" [checked]="push.prefs().admin"
+               (change)="push.setPref('admin', $any($event.target).checked)" />
+          <span><b>Admin system alerts</b><small>Scheduler problems, market-data failures, users' errors</small></span></label>
+      }
+      <div class="actions">
+        <button type="button" class="btn" (click)="push.sendTest()">Send test notification</button>
+        <button type="button" class="btn" (click)="push.disable()" [disabled]="push.busy()">Turn off on this device</button>
+      </div>
+    }
+  </section>
+</div>
