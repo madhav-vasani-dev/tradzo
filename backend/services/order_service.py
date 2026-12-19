@@ -460,6 +460,13 @@ async def cancel_until_terminal(access_token: str, order_id: str, broker: str,
         log.warning("Order %s still not terminal after cancel — re-sending cancel.", order_id)
 
 
+# Time allowed for the pre-order LTP refresh (see _place_protected). 12/18 Dec 2026: with the
+# Upstox token rejected, each refresh took 3-4 s, so VWAP entries logged 09:45:03-04 instead of
+# 09:44:59 and Nifty/Crude exits landed 1-2 s late.
+FIRST_ATTEMPT_LTP_BUDGET = 0.6
+RETRY_LTP_BUDGET = 3.0
+
+
 async def _place_protected(
     *,
     access_token: str,
@@ -516,8 +523,16 @@ async def _place_protected(
     for attempt in range(attempts):
         fresh = 0.0
         if ltp_fn is not None:
+            # First attempt: the caller's price is seconds old (it comes from the candle/snapshot
+            # that triggered the order), so the refresh gets a short budget and the order goes out
+            # on time even when the price source is slow. Retries can afford to wait longer.
+            have_ref = bool(ltp or reference_fallback)
+            budget = FIRST_ATTEMPT_LTP_BUDGET if (attempt == 0 and have_ref) else RETRY_LTP_BUDGET
             try:
-                fresh = float(await ltp_fn() or 0.0)
+                fresh = float(await asyncio.wait_for(ltp_fn(), budget) or 0.0)
+            except asyncio.TimeoutError:
+                log.warning("LTP refresh for %s exceeded %.1fs — pricing from the reference price.",
+                            instrument_key, budget)
             except Exception as exc:  # noqa: BLE001
                 log.warning("LTP refresh failed for %s: %s", instrument_key, exc)
         ref = fresh or ltp or reference_fallback

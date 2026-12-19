@@ -92,14 +92,14 @@ def test_atm_data_falls_back_when_upstox_rejects_the_token(fallback):
     assert "kotak (nse_cm|Nifty 50)" in d["source"]
     assert (d["ce_key"], d["pe_key"]) == ("NSE_FO|260001", "NSE_FO|260002")
     assert d["ce_ltp"] == 100.0 and d["pe_ltp"] == 100.0
-    assert "fallback" in d["source"] and "401" in d["upstoxError"]
+    assert "fallback" in d["source"] and "upstoxError" not in d             # Kotak answered first
     assert any(r["strike_price"] == 26050 for r in d["chain"])               # strike can still be re-picked
 
 
 def test_atm_data_without_any_upstox_token(fallback, monkeypatch):
     monkeypatch.setattr(md, "_get_market_data_token", lambda: None)
     d = run(md.get_atm_data())
-    assert d["atm_strike"] == 26000 and "no market-data token" in d["upstoxError"]
+    assert d["atm_strike"] == 26000 and "kotak" in d["source"]
 
 
 def test_hung_upstox_is_abandoned_in_time(fallback, monkeypatch):
@@ -213,8 +213,20 @@ def test_upstox_is_skipped_after_it_fails(fallback, monkeypatch):
         raise RuntimeError("401 UDAPI100050")
     monkeypatch.setattr(md, "_upstox_nifty_spot", upstox_401)
     assert run(md.get_nifty_spot()) == 26012.4
+    assert calls == []                                        # Kotak answers first: Upstox untouched
+
+    # Kotak down: the Upstox account is tried once, then skipped while it keeps failing.
+    md._upstox_skip["until"] = 0.0
+
+    async def kotak_down(public=True):
+        if not public:
+            raise RuntimeError("Kotak not connected")
+        return 26012.4, "upstox-public-candle"
+    monkeypatch.setattr(nf, "nifty_spot", kotak_down)
+    assert run(md.get_nifty_spot()) == 26012.4
     assert run(md.get_nifty_spot()) == 26012.4
     assert len(calls) == 1                                    # second call skipped Upstox
+    md._upstox_skip["until"] = 0.0
 
 
 def test_pre_fire_spot_refresh_never_delays_the_orders(monkeypatch):

@@ -38,7 +38,7 @@ SUPPORTED_BROKERS = ("kotak", "upstox", "jainam")
 
 
 def entry_time() -> str:
-    return str(getattr(settings, "crude_entry_time", "15:30"))
+    return str(getattr(settings, "crude_entry_time", "15:29:59"))
 
 
 _NEW_YORK = pytz.timezone("America/New_York")
@@ -56,19 +56,19 @@ def is_us_summer_time(day: date) -> bool:
 
 def exit_time_for(day: date) -> str:
     if is_us_summer_time(day):
-        return str(getattr(settings, "crude_exit_time_summer", "23:24"))
-    return str(getattr(settings, "crude_exit_time_winter", "23:50"))
+        return str(getattr(settings, "crude_exit_time_summer", "23:24:59"))
+    return str(getattr(settings, "crude_exit_time_winter", "23:49:59"))
 
 
 def exit_time() -> str:
-    """Today's crude exit time (IST): 23:24 in US summer time, 23:50 in US winter time."""
+    """Today's crude exit time (IST): 23:24:59 in US summer time, 23:49:59 in US winter time."""
     return exit_time_for(datetime.now(ex.IST).date())
 
 
 def exit_slots() -> list[str]:
     """Every exit time the scheduler must register (one fires per day, the other no-ops)."""
-    return sorted({str(getattr(settings, "crude_exit_time_summer", "23:24")),
-                   str(getattr(settings, "crude_exit_time_winter", "23:50"))})
+    return sorted({str(getattr(settings, "crude_exit_time_summer", "23:24:59")),
+                   str(getattr(settings, "crude_exit_time_winter", "23:49:59"))})
 
 
 # ── 15:25 — pre-entry check ───────────────────────────────────────────────────

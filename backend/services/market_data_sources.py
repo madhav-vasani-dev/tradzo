@@ -22,6 +22,7 @@ from typing import Optional
 import httpx
 import pytz
 
+from config import settings
 from services import firebase_service
 from utils import logger as activity
 
@@ -240,6 +241,8 @@ def _resolve(src: dict) -> tuple[Optional[str], Optional[str]]:
     if not src.get("enabled", True):
         return None, "disabled"
     if src.get("type") == "analytics_token":
+        if not settings.market_data_use_analytics_token:
+            return None, "Analytics tokens are switched off (Kotak, then a logged-in Upstox account, is used)"
         exp = _as_dt(src.get("expiresAt"))
         if exp and exp <= _now():
             return None, "token expired"
@@ -371,6 +374,9 @@ async def check_all(log_failures: bool = False) -> list[dict]:
     """Test every source once and store the result. Returns the public view of each."""
     out = []
     for s in list_sources():
+        if s.get("type") == "analytics_token" and not settings.market_data_use_analytics_token:
+            out.append(s)          # switched off: not probed, so no failure is recorded or reported
+            continue
         tok, why = _resolve(s)
         upd = {"lastCheckAt": _now()}
         if not tok:

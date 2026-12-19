@@ -283,19 +283,21 @@ async def snapshot(con: dict | None = None, now: datetime | None = None, late: b
     hist = await history(con["key"], as_of.date())
     token = _optional_token()
 
-    async def _no_quote():
-        return None
     async with httpx.AsyncClient(timeout=httpx.Timeout(3.0, connect=1.5)) as client:
-        quote, rows, k_ltp = await asyncio.gather(
-            fetch_quote(client, token, con["key"]) if token else _no_quote(),
+        rows, k_ltp = await asyncio.gather(
             fetch_intraday_minutes(client, con["key"]),
-            kotak_ltp(con),
+            kotak_ltp(con),                              # live price: Kotak first
             return_exceptions=True)
-    if isinstance(quote, BaseException):
-        log.warning("Crude 12.26: Upstox OHLC quote failed: %s", quote)
+        if isinstance(k_ltp, BaseException):
+            k_ltp = 0.0
         quote = None
-    if isinstance(k_ltp, BaseException):
-        k_ltp = 0.0
+        # A logged-in Upstox account's OHLC quote only when Kotak gave no price — or on a late run,
+        # where its previous-minute candle fills a minute the candle API has not published yet.
+        if token and (late or not k_ltp):
+            try:
+                quote = await fetch_quote(client, token, con["key"])
+            except Exception as exc:  # noqa: BLE001
+                log.warning("Crude 12.26: Upstox OHLC quote failed: %s", exc)
     if late and isinstance(rows, list):
         # Running after `now`: the live price belongs to a later minute. Use the closed minute's
         # own candle when Upstox has published it; else only the quote's previous-minute candle.
@@ -303,9 +305,9 @@ async def snapshot(con: dict | None = None, now: datetime | None = None, late: b
         if any((c := row_candle(r)) and c.start == cur for r in rows):
             quote, k_ltp = None, 0.0
         elif quote:
-            quote = {"prev_ohlc": quote.get("prev_ohlc")}
-    if quote is None and k_ltp > 0:
-        quote = {"last_price": k_ltp}             # the forming minute's price from Kotak
+            quote, k_ltp = {"prev_ohlc": quote.get("prev_ohlc")}, 0.0
+    if k_ltp > 0:
+        quote = {**(quote or {}), "last_price": k_ltp}   # the forming minute's price from Kotak
     if isinstance(rows, BaseException):
         if quote is None:
             raise RuntimeError(f"Upstox candles failed and no live price (Upstox quote / Kotak): "

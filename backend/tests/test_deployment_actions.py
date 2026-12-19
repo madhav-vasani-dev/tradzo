@@ -308,7 +308,9 @@ def _add_source(db, sid, prio, token, **extra):
     db.data.setdefault("marketDataSecrets", {})[sid] = {"ciphertext": mds._fernet().encrypt(token.encode()).decode()}
 
 
-def test_source_priority_health_and_failover(env):
+def test_source_priority_health_and_failover(env, monkeypatch):
+    from config import settings
+    monkeypatch.setattr(settings, "market_data_use_analytics_token", True)     # off by default
     mds.invalidate()
     mds._last_used["id"] = None
     now = mds._now()
@@ -330,6 +332,8 @@ def test_source_priority_health_and_failover(env):
 
 def test_market_data_token_prefers_sources_and_respects_fallback_off(env, monkeypatch):
     from services import market_data_service
+    from config import settings
+    monkeypatch.setattr(settings, "market_data_use_analytics_token", True)     # off by default
     mds.invalidate()
     mds._last_used["id"] = None
     monkeypatch.setattr(firebase_service, "get_market_data_account", lambda: None)
@@ -345,6 +349,21 @@ def test_market_data_token_prefers_sources_and_respects_fallback_off(env, monkey
     monkeypatch.setattr(firebase_service, "get_market_data_account", lambda: called.append(1))
     assert market_data_service._get_market_data_token() is None
     assert not called                                         # legacy user-account path skipped
+
+
+def test_analytics_tokens_are_ignored_by_default(env, monkeypatch):
+    """19 Dec 2026: Analytics tokens are not used for live data — a logged-in Upstox account is."""
+    from services import market_data_service
+    mds.invalidate()
+    mds._last_used["id"] = None
+    _add_source(env.db, "A", 1, "token-A" * 4)
+    assert mds.get_token() == (None, None)
+    monkeypatch.setattr(firebase_service, "get_market_data_account", lambda: {"id": "acc1"})
+    from utils import token_store
+    monkeypatch.setattr(token_store, "get_tokens", lambda _id: {"access_token": "ACCOUNT-TOKEN"})
+    monkeypatch.setattr(market_data_service, "_to_dt", lambda v: mds._now() + timedelta(hours=1))
+    mds.invalidate()
+    assert market_data_service._get_market_data_token() == "ACCOUNT-TOKEN"
 
 
 def test_public_view_never_contains_the_token(env):

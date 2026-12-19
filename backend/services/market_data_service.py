@@ -46,6 +46,8 @@ UPSTOX_TIME_LIMIT = 3.0
 # After Upstox fails (rejected token, timeout…) it is skipped for this long, so the following
 # calls — e.g. the spot re-read 0.6 s before the 12:00 orders — go straight to the fallback.
 UPSTOX_SKIP_SECONDS = 60.0
+# Kotak is the first price source; a slow Kotak answer is abandoned for the Upstox account.
+KOTAK_TIME_LIMIT = 3.0
 _upstox_skip: dict = {"until": 0.0}
 
 
@@ -253,12 +255,19 @@ def _auth_headers(token: str) -> dict:
 
 
 async def get_nifty_spot(access_token: str | None = None) -> float:
-    """Current Nifty 50 index LTP: Upstox (token) first, then Kotak / Upstox public candles.
+    """Current Nifty 50 index LTP: Kotak first, then a logged-in Upstox account, then Upstox's
+    public candles.
 
     Raises RuntimeError only if every source fails.
     """
-    token = access_token or _get_market_data_token()
+    from services import nifty_fallback
     errors = []
+    try:
+        spot, _src = await asyncio.wait_for(nifty_fallback.nifty_spot(public=False), KOTAK_TIME_LIMIT)
+        return spot
+    except Exception as exc:  # noqa: BLE001
+        errors.append(f"kotak: {str(exc)[:120] or type(exc).__name__}")
+    token = access_token or _get_market_data_token()
     if token and _upstox_usable():
         try:
             return await asyncio.wait_for(_upstox_nifty_spot(token), UPSTOX_TIME_LIMIT)
@@ -266,14 +275,13 @@ async def get_nifty_spot(access_token: str | None = None) -> float:
             _upstox_failed(exc)
             errors.append(f"upstox: {str(exc)[:120] or type(exc).__name__}")
     else:
-        errors.append("upstox: no market-data token" if not token else "upstox: skipped after a recent failure")
-    from services import nifty_fallback
+        errors.append("upstox: no logged-in account token" if not token else "upstox: skipped after a recent failure")
     try:
         spot, src = await nifty_fallback.nifty_spot()
-        log.warning("Nifty spot from fallback (%s): %.2f — %s", src, spot, "; ".join(errors))
+        log.warning("Nifty spot from the public-candle fallback (%s): %.2f — %s", src, spot, "; ".join(errors))
         return spot
     except Exception as exc:  # noqa: BLE001
-        errors.append(f"fallback: {exc}")
+        errors.append(f"public: {exc}")
     raise RuntimeError("Nifty spot fetch failed — " + " | ".join(errors))
 
 
@@ -378,12 +386,22 @@ async def get_atm_data(access_token: str | None = None) -> dict:
         "chain":        list,  # the full chain, so the strike can be re-picked on a fresher spot
       }
 
-    Upstox (token) first, within UPSTOX_TIME_LIMIT; if that fails or is slow, the same snapshot is
-    built from Kotak quotes + Upstox's public instrument file / candles (services/nifty_fallback).
-    Raises RuntimeError only if every source fails.
+    Kotak quotes first (with Upstox's public instrument file for the contract list), within
+    KOTAK_TIME_LIMIT * 2; then a logged-in Upstox account; last, Upstox's public candles
+    (services/nifty_fallback). Raises RuntimeError only if every source fails.
     """
-    token = access_token or _get_market_data_token()
+    from services import nifty_fallback
     errors = []
+    expiry = None
+    try:
+        expiry = await get_nearest_expiry(access_token)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        return await asyncio.wait_for(nifty_fallback.atm_data(expiry, public=False), KOTAK_TIME_LIMIT * 2)
+    except Exception as exc:  # noqa: BLE001
+        errors.append(f"kotak: {str(exc)[:160] or type(exc).__name__}")
+    token = access_token or _get_market_data_token()
     if token and _upstox_usable():
         try:
             return await asyncio.wait_for(_upstox_atm_data(token), UPSTOX_TIME_LIMIT * 2)
@@ -391,20 +409,14 @@ async def get_atm_data(access_token: str | None = None) -> dict:
             _upstox_failed(exc)
             errors.append(f"upstox: {str(exc)[:160] or type(exc).__name__}")
     else:
-        errors.append("upstox: no market-data token" if not token else "upstox: skipped after a recent failure")
-    log.warning("Nifty ATM data: Upstox unavailable (%s) — using the fallback sources.", errors[0])
-    from services import nifty_fallback
+        errors.append("upstox: no logged-in account token" if not token else "upstox: skipped after a recent failure")
+    log.warning("Nifty ATM data: Kotak and Upstox unavailable (%s) — using Upstox public candles.", " | ".join(errors))
     try:
-        expiry = None
-        try:
-            expiry = await get_nearest_expiry(access_token)
-        except Exception:  # noqa: BLE001
-            pass
         result = await nifty_fallback.atm_data(expiry)
-        result["upstoxError"] = errors[0]
+        result["upstoxError"] = errors[-1]
         return result
     except Exception as exc:  # noqa: BLE001
-        errors.append(f"fallback: {exc}")
+        errors.append(f"public: {exc}")
     raise RuntimeError("Nifty market data unavailable from every source — " + " | ".join(errors))
 
 
@@ -435,12 +447,20 @@ async def get_option_ltp(
     instrument_key: str,
     access_token: str | None = None,
 ) -> float:
-    """Current LTP for one instrument: Upstox (token), else Kotak / public candles. 0.0 if none."""
+    """Current LTP for one instrument: Kotak first, then a logged-in Upstox account, then public
+    candles. 0.0 if none."""
+    from services import nifty_fallback
+    try:
+        px = float((await asyncio.wait_for(nifty_fallback.ltps([instrument_key], public=False),
+                                           KOTAK_TIME_LIMIT)).get(instrument_key) or 0.0)
+        if px > 0:
+            return px
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Kotak LTP failed for %s: %s", instrument_key, exc)
     px = await _upstox_option_ltp(instrument_key, access_token) if _upstox_usable() else 0.0
     if px > 0:
         return px
     try:
-        from services import nifty_fallback
         return float((await nifty_fallback.ltps([instrument_key])).get(instrument_key) or 0.0)
     except Exception as exc:  # noqa: BLE001
         log.warning("Fallback LTP failed for %s: %s", instrument_key, exc)
@@ -458,6 +478,11 @@ async def _upstox_option_ltp(instrument_key: str, access_token: str | None = Non
     try:
         async with httpx.AsyncClient(timeout=10) as client:
             resp = await client.get(url, params=params, headers=_auth_headers(token))
+        if resp.status_code in (401, 403):
+            # Rejected token: skip Upstox for a minute so every following price call (one per
+            # order) goes straight to the fallback instead of paying a failed round trip first.
+            _upstox_failed(RuntimeError(f"HTTP {resp.status_code} on LTP"))
+            return 0.0
         if resp.status_code != 200:
             return 0.0
         data = resp.json().get("data", {})
@@ -477,26 +502,31 @@ async def get_ltps(instrument_keys: list[str], access_token: str | None = None) 
     keys = [k for k in dict.fromkeys(instrument_keys) if k]
     if not keys:
         return {}
+    from services import nifty_fallback
     out: dict[str, float] = {}
     err = None
-    if _upstox_usable():
+    try:      # 1. Kotak
+        out.update(await asyncio.wait_for(nifty_fallback.ltps(keys, public=False), KOTAK_TIME_LIMIT))
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Kotak LTPs failed: %s", exc)
+    missing = [k for k in keys if k not in out]
+    if missing and _upstox_usable():      # 2. a logged-in Upstox account
         try:
-            out = await asyncio.wait_for(_upstox_ltps(keys, access_token), UPSTOX_TIME_LIMIT)
+            out.update(await asyncio.wait_for(_upstox_ltps(missing, access_token), UPSTOX_TIME_LIMIT))
         except Exception as exc:  # noqa: BLE001
             err = exc
             if not isinstance(exc, RuntimeError) or "token" not in str(exc).lower() or "401" in str(exc):
                 _upstox_failed(exc)
-    else:
+    elif missing:
         err = RuntimeError("Upstox skipped after a recent failure")
     missing = [k for k in keys if k not in out]
-    if missing:
+    if missing:      # 3. Upstox public candles
         try:
-            from services import nifty_fallback
             out.update(await nifty_fallback.ltps(missing))
         except Exception as exc:  # noqa: BLE001
             log.warning("Fallback LTPs failed: %s", exc)
     if not out and err is not None:
-        raise RuntimeError(f"LTPs unavailable from Upstox ({err}) and from the fallback sources")
+        raise RuntimeError(f"LTPs unavailable from Kotak, Upstox ({err}) and the public fallback")
     return out
 
 

@@ -158,8 +158,10 @@ async def public_last_close(key: str, client: httpx.AsyncClient | None = None) -
             await client.aclose()
 
 
-async def nifty_spot() -> tuple[float, str]:
-    """(spot, source). Raises RuntimeError if no source has a price."""
+async def nifty_spot(public: bool = True) -> tuple[float, str]:
+    """(spot, source). Raises RuntimeError if no source has a price.
+
+    public=False stops after Kotak (no Upstox public-candle step)."""
     from services import kotak_service as ks
     handle = await _kotak_handle()
     if handle:
@@ -179,6 +181,8 @@ async def nifty_spot() -> tuple[float, str]:
                     _kotak_index_symbol["ok"] = sym
                 return px, f"kotak ({sym})"
             log.warning("Nifty fallback: Kotak index quote %r gave no usable price (%s).", sym, px)
+    if not public:
+        raise RuntimeError("Nifty spot unavailable from Kotak")
     px = await public_last_close(NIFTY_INDEX_KEY)
     if px > 0:
         return px, "upstox-public-candle"
@@ -190,7 +194,7 @@ def _token_of(key: str, rows_by_key: dict[str, dict]) -> str:
     return row["token"] if row else key.split("|")[-1]
 
 
-async def ltps(upstox_keys: list[str]) -> dict[str, float]:
+async def ltps(upstox_keys: list[str], public: bool = True) -> dict[str, float]:
     """{upstox_key: ltp} for NSE_FO / MCX_FO / index keys — Kotak quotes first, public candles for the rest."""
     from services import kotak_service as ks
     keys = [k for k in dict.fromkeys(upstox_keys) if k]
@@ -203,9 +207,19 @@ async def ltps(upstox_keys: list[str]) -> dict[str, float]:
     out: dict[str, float] = {}
     seg_map = {"NSE_FO": "nse_fo", "MCX_FO": "mcx_fo", "BSE_FO": "bse_fo"}
     fo = [k for k in keys if k.split("|")[0].upper() in seg_map]
-    handle = await _kotak_handle() if fo else None
+    eq = [k for k in keys if k.split("|")[0].upper() == "NSE_EQ"]
+    handle = await _kotak_handle() if (fo or eq) else None
     if handle:
         by_neo = {f"{seg_map[k.split('|')[0].upper()]}|{_token_of(k, rows_by_key)}": k for k in fo}
+        if eq:
+            # NSE cash: Kotak quotes by exchange token (not ISIN) — from the VWAP instrument list.
+            try:
+                from services import vwap_market_data as _vmd
+                tok_by_key = {v["upstoxKey"]: v["token"] for v in (await _vmd.instruments()).values()
+                              if v.get("token") and v.get("upstoxKey")}
+                by_neo.update({f"nse_cm|{tok_by_key[k]}": k for k in eq if k in tok_by_key})
+            except Exception as exc:  # noqa: BLE001
+                log.warning("Fallback: NSE cash tokens unavailable for Kotak quotes: %s", exc)
         neos = list(by_neo)
         for i in range(0, len(neos), 50):
             try:
@@ -218,7 +232,7 @@ async def ltps(upstox_keys: list[str]) -> dict[str, float]:
                 if k and px > 0:
                     out[k] = float(px)
     missing = [k for k in keys if k not in out]
-    if missing:
+    if missing and public:
         async with httpx.AsyncClient(timeout=httpx.Timeout(4.0, connect=2.0)) as client:
             vals = await asyncio.gather(*[public_last_close(k, client) for k in missing[:20]])
         for k, px in zip(missing, vals):
@@ -242,20 +256,20 @@ def build_chain(rows: list[dict], expiry: date, atm: int, prices: dict[str, floa
     return [v for _, v in sorted(by_strike.items()) if "call_options" in v and "put_options" in v]
 
 
-async def atm_data(expiry: date | None = None) -> dict:
+async def atm_data(expiry: date | None = None, public: bool = True) -> dict:
     """Same shape as market_data_service.get_atm_data(), built without an Upstox token."""
     from services.market_data_service import atm_from_chain, get_atm_strike
     rows = await nifty_options()
     expiry = expiry or nearest_expiry_from(rows, _today())
     if not expiry:
         raise RuntimeError("No upcoming NIFTY expiry in Upstox's instrument file")
-    spot, spot_src = await nifty_spot()
+    spot, spot_src = await nifty_spot(public=public)
     atm = get_atm_strike(spot)
     skeleton = build_chain(rows, expiry, atm, {})
     keys = [row[s]["instrument_key"] for row in skeleton for s in ("call_options", "put_options")]
     near = [row[s]["instrument_key"] for row in skeleton if abs(row["strike_price"] - atm) <= 2 * STRIKE_STEP
             for s in ("call_options", "put_options")]
-    prices = await ltps(near + [k for k in keys if k not in near])
+    prices = await ltps(near + [k for k in keys if k not in near], public=public)
     chain = build_chain(rows, expiry, atm, prices)
     result = atm_from_chain(chain, spot, expiry)
     if result["ce_ltp"] <= 0 or result["pe_ltp"] <= 0:

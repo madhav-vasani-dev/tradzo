@@ -432,11 +432,11 @@ def test_gap_day_decision_and_snapshot(monkeypatch, quotes, expected_basis, expe
 
 
 @pytest.mark.parametrize("day,expected", [
-    (date(2026, 10, 30), "23:24"),   # US summer time — MCX closes 23:30
-    (date(2026, 11, 2), "23:50"),    # first Monday after the US clock change (MCX 23:55 close)
-    (date(2026, 12, 9), "23:50"),
-    (date(2027, 3, 12), "23:50"),    # Friday before the March change
-    (date(2027, 3, 15), "23:24"),    # Monday after it
+    (date(2026, 10, 30), "23:24:59"),   # US summer time — MCX closes 23:30
+    (date(2026, 11, 2), "23:49:59"),    # first Monday after the US clock change (MCX 23:55 close)
+    (date(2026, 12, 9), "23:49:59"),
+    (date(2027, 3, 12), "23:49:59"),    # Friday before the March change
+    (date(2027, 3, 15), "23:24:59"),    # Monday after it
 ])
 def test_seasonal_exit_time(day, expected):
     assert crude_execution.exit_time_for(day) == expected
@@ -468,7 +468,7 @@ def test_scheduler_registers_both_exit_slots(monkeypatch):
         finally:
             scheduler.shutdown_scheduler()
     ids = run(go())
-    for sid in ("2324", "2350"):
+    for sid in ("232459", "234959"):
         assert {f"execute_crude_exit_{sid}", f"execute_crude_exit_retry_{sid}",
                 f"execute_crude_exit_last_retry_{sid}", f"eod_cleanup_crude_{sid}"} <= ids
 

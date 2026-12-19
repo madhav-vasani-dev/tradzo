@@ -129,3 +129,33 @@ def test_late_snapshot_uses_the_closed_minute_not_a_later_price(monkeypatch):
     monkeypatch.setattr(md.ce, "MIN_HISTORY_CANDLES", 1)
     snap = run(md.snapshot({"key": "K", "symbol": "S", "expiry": "2026-12-18"}, now=now, late=True))
     assert snap.minutes[-1].close == 7049.0
+
+
+# ── Crude straddle at :59 seconds (19 Dec 2026) ───────────────────────────────
+
+def test_entry_target_and_times_accept_seconds():
+    from services import crude_execution, execution_service as ex
+    assert ex.parse_hms("15:29:59") == (15, 29, 59) and ex.parse_hms("12:00") == (12, 0, 0)
+    t = ex.entry_target_dt(crude_execution.entry_time())
+    assert (t.hour, t.minute, t.second) == (15, 29, 59)
+    assert crude_execution.exit_time_for(__import__("datetime").date(2026, 12, 9)) == "23:49:59"
+    assert crude_execution.exit_time_for(__import__("datetime").date(2026, 7, 1)) == "23:24:59"
+
+
+def test_crude_jobs_fire_at_the_59th_second():
+    import scheduler
+    from config import settings
+    settings.enable_scheduler = True
+    scheduler._scheduler = None
+    try:
+        s = scheduler.start_scheduler()
+        jobs = {j.id: j for j in s.get_jobs()}
+        def fields(job_id):
+            return {f.name: str(f) for f in jobs[job_id].trigger.fields}
+        assert fields("execute_crude_entry")["second"] == "44" and fields("execute_crude_entry")["minute"] == "29"
+        assert fields("execute_crude_exit_234959")["second"] == "59"
+        assert fields("execute_crude_exit_retry_234959")["minute"] == "50" and fields("execute_crude_exit_retry_234959")["second"] == "29"
+        assert fields("execute_crude_exit_last_retry_234959")["minute"] == "52" and fields("execute_crude_exit_last_retry_234959")["second"] == "59"
+        assert fields("execute_crude_exit_232459")["second"] == "59"
+    finally:
+        scheduler.shutdown_scheduler()

@@ -54,6 +54,10 @@ class Settings(BaseSettings):
     # Token encryption
     token_encryption_key: str = ""
 
+    # Upstox Analytics tokens are NOT used for market data (19 Dec 2026: rejected for live data).
+    # Prices come from Kotak first, then a logged-in Upstox account. Set true to bring them back.
+    market_data_use_analytics_token: bool = False
+
     # Scheduler
     enable_scheduler: bool = True
     # Seconds before the strategy entry time that the pre-stage job runs. Everything
@@ -97,12 +101,12 @@ class Settings(BaseSettings):
     # entries (e.g. while brokers have MCX API orders disabled). Exits still run, so any leg
     # that is already open is still closed at the exit time.
     crude_trading_enabled: bool = True
-    crude_entry_time: str = "15:30"
+    crude_entry_time: str = "15:29:59"
     # Exit time follows MCX's seasonal close (it moves with US daylight saving):
     #   US summer time (MCX closes 23:30) → exit at crude_exit_time_summer
     #   US winter time (MCX closes 23:55) → exit at crude_exit_time_winter
-    crude_exit_time_summer: str = "23:24"
-    crude_exit_time_winter: str = "23:50"
+    crude_exit_time_summer: str = "23:24:59"
+    crude_exit_time_winter: str = "23:49:59"
     # No crude entry on a CRUDEOILM options expiry day.
     crude_skip_option_expiry_day: bool = True
     # MCX only accepts DAY validity (no IOC), so a protected limit order rests for this long

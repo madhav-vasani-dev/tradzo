@@ -61,10 +61,18 @@ def _now_ist() -> datetime:
     return datetime.now(IST)
 
 
+def parse_hms(value: str) -> tuple[int, int, int]:
+    """"HH:MM" or "HH:MM:SS" → (hour, minute, second)."""
+    parts = [int(p) for p in str(value).split(":")]
+    while len(parts) < 3:
+        parts.append(0)
+    return parts[0], parts[1], parts[2]
+
+
 def entry_target_dt(entry_time: str) -> datetime:
-    """Today's exact entry instant in IST, e.g. "12:00" → today 12:00:00.000."""
-    hour, minute = (int(part) for part in entry_time.split(":", 1))
-    return _now_ist().replace(hour=hour, minute=minute, second=0, microsecond=0)
+    """Today's exact entry instant in IST, e.g. "12:00" → 12:00:00.000, "15:29:59" → 15:29:59.000."""
+    hour, minute, second = parse_hms(entry_time)
+    return _now_ist().replace(hour=hour, minute=minute, second=second, microsecond=0)
 
 
 async def _sleep_until(target: datetime, label: str) -> None:
@@ -1793,10 +1801,16 @@ async def sync_order_statuses() -> dict:
         return {"status": "outside_market_hours", "hour": now.hour}
     if now.hour == 12 and now.minute == 0:
         return {"status": "skipping_exact_entry"}
-    crude_entry_h, crude_entry_m = (int(x) for x in str(getattr(settings, "crude_entry_time", "15:30")).split(":"))
+    # The crude entry/exit fire in the last second of a minute, so their orders and stops settle in
+    # the next one: skip the minute they fire in and the one after.
+    crude_entry_h, crude_entry_m, _ = parse_hms(str(getattr(settings, "crude_entry_time", "15:29:59")))
     from services import crude_execution
-    crude_exit_h, crude_exit_m = (int(x) for x in crude_execution.exit_time().split(":"))
-    if (now.hour, now.minute) in ((crude_entry_h, crude_entry_m), (crude_exit_h, crude_exit_m)):
+    crude_exit_h, crude_exit_m, _ = parse_hms(crude_execution.exit_time())
+    busy = set()
+    for h, m in ((crude_entry_h, crude_entry_m), (crude_exit_h, crude_exit_m)):
+        busy.add((h, m))
+        busy.add(divmod(h * 60 + m + 1, 60))
+    if (now.hour, now.minute) in busy:
         return {"status": "skipping_crude_entry_exit_minute"}
 
     today = _today()

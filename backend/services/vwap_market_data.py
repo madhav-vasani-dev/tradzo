@@ -258,15 +258,18 @@ async def snapshots(symbols: tuple[str, ...] = vw.SYMBOLS, now: datetime | None 
     keys = [upstox_key(s) for s in symbols]
     async with httpx.AsyncClient(timeout=httpx.Timeout(4.0, connect=2.0)) as client:
         results = await asyncio.gather(
-            fetch_ohlc_quotes(client, token, keys),
+            _kotak_quotes(symbols),                      # live prices: Kotak first
             *[fetch_intraday_minutes(client, token, k) for k in keys],
             return_exceptions=True,
         )
+        quotes = results[0] if isinstance(results[0], dict) else {}
+        missing_keys = [k for k in keys if k not in quotes]
+        if missing_keys and token:                       # then a logged-in Upstox account
+            try:
+                quotes = {**(await fetch_ohlc_quotes(client, token, missing_keys)), **quotes}
+            except Exception as exc:  # noqa: BLE001
+                log.warning("VWAP: Kotak quotes incomplete and Upstox OHLC quotes failed: %s", exc)
     as_of = (now or datetime.now(IST)).astimezone(IST)
-    quotes = results[0] if not isinstance(results[0], BaseException) else {}
-    if isinstance(results[0], BaseException):
-        log.warning("VWAP: Upstox OHLC quotes failed (%s) — live prices from Kotak.", results[0])
-        quotes = await _kotak_quotes(symbols)
     out: dict[str, StockSnapshot] = {}
     errors = []
     if all(isinstance(r, list) and not r for r in results[1:]) and not quotes:

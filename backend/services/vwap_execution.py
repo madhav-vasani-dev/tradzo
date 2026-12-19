@@ -61,6 +61,10 @@ def trading_enabled() -> bool:
     return bool(getattr(settings, "vwap_trading_enabled", True))
 
 
+# The closing candles for the 14:59:59 square-off are read this long before the target second.
+FINAL_READ_LEAD_SECONDS = 0.8
+
+
 def check_second() -> float:
     return float(getattr(settings, "vwap_check_second", 59.0))
 
@@ -546,7 +550,17 @@ async def run_checkpoint(now: datetime | None = None) -> dict:
         except Exception as exc:  # noqa: BLE001
             log.error("VWAP monthly quantity basis unavailable: %s", exc)
 
-    await ex._sleep_until(target, "vwap:checkpoint")
+    if final and open_pos and not late:
+        # The 14:59:59 square-off must SEND its orders at 14:59:59, not start reading candles
+        # then (18 Dec 2026: that pushed them to 15:00:00). Load accounts/users now and read the
+        # closing candles a moment early; the orders still wait for the target second.
+        if not accounts and any(not p.get("isPaper") for p in open_pos):
+            accounts = ex._accounts_by_id()
+        if not users:
+            users = ex._users_by_id()
+        await ex._sleep_until(target - timedelta(seconds=FINAL_READ_LEAD_SECONDS), "vwap:square-off-read")
+    else:
+        await ex._sleep_until(target, "vwap:checkpoint")
     if late and fifteen:
         lag = (ex._now_ist().astimezone(md.IST) - target).total_seconds()
         ex._log("checkpoint_late", f"VWAP {minute + timedelta(minutes=1):%H:%M} check started {lag:.0f}s late "
@@ -565,6 +579,8 @@ async def run_checkpoint(now: datetime | None = None) -> dict:
                 date_str=today)
         return {"status": "no_data", "error": str(exc)}
 
+    if final and not late:
+        await ex._sleep_until(target, "vwap:square-off")
     tasks, labels = [], []
     # Exits (15-minute closes: VWAP stop; any minute: retry of a failed exit)
     state_writes = []
