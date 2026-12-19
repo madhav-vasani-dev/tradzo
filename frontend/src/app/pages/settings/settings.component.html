@@ -36,7 +36,9 @@
           <span><b>Admin system alerts</b><small>Scheduler problems, market-data failures, users' errors</small></span></label>
       }
       <div class="actions">
-        <button type="button" class="btn" (click)="push.sendTest()">Send test notification</button>
+        @if (authService.isAdmin$ | async) {
+          <button type="button" class="btn" (click)="push.sendTest()">Send test notification</button>
+        }
         <button type="button" class="btn" (click)="push.disable()" [disabled]="push.busy()">Turn off on this device</button>
       </div>
     }

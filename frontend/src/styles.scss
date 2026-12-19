@@ -634,3 +634,21 @@ a { text-decoration: none; color: inherit; }
     box-shadow: none !important;
   }
 }
+
+// ── Toasts: never wider than the screen; long messages wrap ──────────────────
+.p-toast {
+  width: 25rem;
+  max-width: calc(100vw - 1.5rem);
+
+  .p-toast-message,
+  .p-toast-message-content { max-width: 100%; box-sizing: border-box; }
+  .p-toast-message-text { min-width: 0; flex: 1 1 auto; }
+  .p-toast-summary,
+  .p-toast-detail { overflow-wrap: anywhere; word-break: break-word; white-space: normal; }
+
+  @media (max-width: 575px) {
+    width: auto;
+    left: 0.75rem !important;
+    right: 0.75rem !important;
+  }
+}

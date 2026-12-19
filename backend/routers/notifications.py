@@ -4,7 +4,7 @@ import logging
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 
 from services import firebase_service, push_service
-from utils.auth import get_current_user
+from utils.auth import get_current_admin, get_current_user
 
 log = logging.getLogger("tradzo.notifications.router")
 router = APIRouter(prefix="/notifications", tags=["notifications"])
@@ -54,8 +54,8 @@ def put_prefs(body: dict = Body(...), current_user: dict = Depends(get_current_u
 
 
 @router.post("/test")
-def send_test(current_user: dict = Depends(get_current_user)):
-    """Send a test push to the caller's own devices."""
+def send_test(current_user: dict = Depends(get_current_admin)):
+    """Send a test push to the admin's own devices (admins only)."""
     _require_firestore()
     sent = push_service.send_to_user(current_user["uid"], "Tradzo test notification",
                                      "Push notifications are working on this device.", tag="test")
