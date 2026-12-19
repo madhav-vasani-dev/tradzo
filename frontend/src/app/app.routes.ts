@@ -61,6 +61,11 @@ export const routes: Routes = [
     canActivate: [authGuard, adminGuard]
   },
   {
+    path: 'admin/ip-pool',
+    loadComponent: () => import('./pages/admin/admin-ip-pool/admin-ip-pool.component').then(m => m.AdminIpPoolComponent),
+    canActivate: [authGuard, adminGuard]
+  },
+  {
     path: 'admin/users',
     loadComponent: () => import('./pages/admin/admin-users/admin-users.component').then(m => m.AdminUsersComponent),
     canActivate: [authGuard, adminGuard]

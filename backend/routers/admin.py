@@ -1,10 +1,11 @@
-"""Admin Control Center: overview, user drill-down, user mode, market data sources."""
+"""Admin Control Center: overview, user drill-down, user mode, market data sources, IP pool."""
 import logging
 from datetime import datetime
 
 from fastapi import APIRouter, Body, Depends, HTTPException
+from starlette.concurrency import run_in_threadpool
 
-from services import admin_overview, deployment_actions as da, firebase_service, market_data_sources as mds
+from services import admin_overview, deployment_actions as da, egress, firebase_service, market_data_sources as mds
 from utils.auth import get_current_admin
 
 log = logging.getLogger("tradzo.admin.router")
@@ -123,3 +124,86 @@ async def check(admin: dict = Depends(get_current_admin)):
 def put_settings(body: dict = Body(...), admin: dict = Depends(get_current_admin)):
     _ready()
     return mds.set_settings(bool(body.get("allowUserFallback", True)), da.actor_for(admin["uid"])["name"])
+
+# ── IP pool (per-client static IPs) ──────────────────────────────────────────
+
+async def _pool(fn, *a, **kw):
+    """Run a (blocking, Firestore) pool operation off the event loop; map PoolError to HTTP."""
+    try:
+        return await run_in_threadpool(fn, *a, **kw)
+    except egress.PoolError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc))
+
+
+@router.get("/ip-pool")
+async def ip_pool(admin: dict = Depends(get_current_admin)):
+    _ready()
+    await egress.detect_default_ip()
+    return await _pool(egress.overview)
+
+
+@router.post("/ip-pool")
+async def ip_pool_add(body: dict = Body(...), admin: dict = Depends(get_current_admin)):
+    _ready()
+    await egress.detect_default_ip()
+    actor = da.actor_for(admin["uid"])["name"]
+    entry = await _pool(egress.add_entry, body.get("publicIp") or "", body.get("privateIp") or "",
+                        body.get("allocationId") or "", body.get("label") or "", body.get("notes") or "", actor)
+    tested = await egress.test_entry(entry["id"])           # added = tested straight away
+    return egress.public_entry(tested)
+
+
+@router.patch("/ip-pool/{entry_id}")
+async def ip_pool_update(entry_id: str, body: dict = Body(...), admin: dict = Depends(get_current_admin)):
+    _ready()
+    return egress.public_entry(await _pool(egress.update_entry, entry_id, body))
+
+
+@router.post("/ip-pool/{entry_id}/assign")
+async def ip_pool_assign(entry_id: str, body: dict = Body(...), admin: dict = Depends(get_current_admin)):
+    _ready()
+    if not body.get("uid"):
+        raise HTTPException(status_code=400, detail="Send {\"uid\": \"...\"}.")
+    actor = da.actor_for(admin["uid"])["name"]
+    return egress.public_entry(await _pool(egress.assign, entry_id, str(body["uid"]), actor, bool(body.get("move"))))
+
+
+@router.post("/ip-pool/{entry_id}/release")
+async def ip_pool_release(entry_id: str, admin: dict = Depends(get_current_admin)):
+    _ready()
+    return egress.public_entry(await _pool(egress.release, entry_id, da.actor_for(admin["uid"])["name"]))
+
+
+@router.post("/ip-pool/{entry_id}/test")
+async def ip_pool_test(entry_id: str, admin: dict = Depends(get_current_admin)):
+    _ready()
+    try:
+        return egress.public_entry(await egress.test_entry(entry_id))
+    except egress.PoolError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc))
+
+
+@router.post("/ip-pool/{entry_id}/disable")
+async def ip_pool_disable(entry_id: str, body: dict = Body(...), admin: dict = Depends(get_current_admin)):
+    _ready()
+    return egress.public_entry(await _pool(egress.set_disabled, entry_id, bool(body.get("disabled", True))))
+
+
+@router.delete("/ip-pool/{entry_id}")
+async def ip_pool_remove(entry_id: str, admin: dict = Depends(get_current_admin)):
+    _ready()
+    await _pool(egress.remove_entry, entry_id)
+    return {"status": "removed"}
+
+
+@router.post("/ip-pool/test-default")
+async def ip_pool_test_default(admin: dict = Depends(get_current_admin)):
+    res = await egress.check_ip(None)
+    return {**res, "configuredIp": egress.configured_default_ip()}
+
+
+@router.post("/ip-pool/sync")
+async def ip_pool_sync(admin: dict = Depends(get_current_admin)):
+    _ready()
+    await egress.detect_default_ip()
+    return {"updatedAccounts": await _pool(egress.sync_all)}

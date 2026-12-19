@@ -9,6 +9,9 @@
 .ud-section { display: flex; flex-direction: column; gap: 0.75rem; }
 .ud-h2 { margin: 0; font-size: 1rem; font-weight: 700; color: #fff; }
 .ud-accounts { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr)); gap: 0.75rem; }
+.ud-ip { display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; margin-bottom: 6px; }
+.ud-ip-value { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 700; font-size: 1.05rem; color: #fff; }
+.ud-ip-field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; font-size: 0.8rem; color: #8B95B0; }
 .ud-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.6rem; font-size: 0.82rem; }
 .ud-dep { display: flex; flex-wrap: wrap; gap: 1rem; justify-content: space-between; padding: 0.9rem 0; border-top: 1px solid rgba(255,255,255,0.06);
   &:first-of-type { border-top: none; } }

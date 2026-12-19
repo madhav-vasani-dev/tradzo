@@ -17,6 +17,8 @@ import logging
 
 import httpx
 
+from services import egress
+
 from config import settings
 
 logger = logging.getLogger("tradzo.jainam")
@@ -35,7 +37,7 @@ async def _login(path: str, app_key: str, secret_key: str) -> dict:
         raise RuntimeError("Jainam appKey and secretKey are required.")
 
     payload = {"appKey": app_key, "secretKey": secret_key, "source": settings.jainam_xts_source}
-    async with httpx.AsyncClient(timeout=20, verify=True) as client:
+    async with egress.async_client(timeout=20, verify=True) as client:
         resp = await client.post(f"{_base()}{path}", json=payload)
 
     body = resp.json() if resp.content else {}
@@ -69,7 +71,7 @@ async def place_order(token: str, order: dict) -> dict:
     limitPrice, orderUniqueIdentifier, ...).
     """
     headers = {"Content-Type": "application/json", "authorization": token}
-    async with httpx.AsyncClient(timeout=20) as client:
+    async with egress.async_client(timeout=20) as client:
         resp = await client.post(f"{_base()}{PLACE_ORDER_PATH}", json=order, headers=headers)
 
     body = resp.json() if resp.content else {}
@@ -88,7 +90,7 @@ async def modify_order(token: str, modification: dict) -> dict:
     modifiedLimitPrice, modifiedStopPrice, modifiedTimeInForce, ...).
     """
     headers = {"Content-Type": "application/json", "authorization": token}
-    async with httpx.AsyncClient(timeout=20) as client:
+    async with egress.async_client(timeout=20) as client:
         resp = await client.put(f"{_base()}{PLACE_ORDER_PATH}", json=modification, headers=headers)
 
     body = resp.json() if resp.content else {}
@@ -133,7 +135,7 @@ async def get_option_instrument(
         "strikePrice": int(strike_price) if float(strike_price).is_integer() else strike_price,
     }
     
-    async with httpx.AsyncClient(timeout=20) as client:
+    async with egress.async_client(timeout=20) as client:
         resp = await client.get(
             f"{_base()}/apimarketdata/instruments/instrument/optionSymbol",
             params=params,
@@ -185,7 +187,7 @@ async def get_future_instrument(
         "symbol": symbol,
         "expiryDate": dt.strftime("%d%b%Y"),  # e.g. 19Dec2026
     }
-    async with httpx.AsyncClient(timeout=20) as client:
+    async with egress.async_client(timeout=20) as client:
         resp = await client.get(
             f"{_base()}/apimarketdata/instruments/instrument/futureSymbol",
             params=params,
@@ -217,7 +219,7 @@ async def get_future_instrument(
 async def get_order_history(token: str, app_order_id: str) -> list[dict]:
     """Get history of an order by appOrderID."""
     headers = {"Content-Type": "application/json", "authorization": token}
-    async with httpx.AsyncClient(timeout=20) as client:
+    async with egress.async_client(timeout=20) as client:
         resp = await client.get(
             f"{_base()}/interactive/orders?appOrderID={app_order_id}",
             headers=headers,
@@ -238,7 +240,7 @@ async def get_order_history(token: str, app_order_id: str) -> list[dict]:
 async def cancel_order(token: str, app_order_id: str) -> dict:
     """Cancel an active order by appOrderID."""
     headers = {"Content-Type": "application/json", "authorization": token}
-    async with httpx.AsyncClient(timeout=20) as client:
+    async with egress.async_client(timeout=20) as client:
         resp = await client.delete(
             f"{_base()}/interactive/orders?appOrderID={app_order_id}",
             headers=headers,
@@ -254,7 +256,7 @@ async def cancel_order(token: str, app_order_id: str) -> dict:
 async def get_positions(token: str) -> list[dict]:
     """Net-wise positions for the day (XTS /interactive/portfolio/positions)."""
     headers = {"Content-Type": "application/json", "authorization": token}
-    async with httpx.AsyncClient(timeout=20) as client:
+    async with egress.async_client(timeout=20) as client:
         resp = await client.get(
             f"{_base()}/interactive/portfolio/positions",
             params={"dayOrNet": "NetWise"},

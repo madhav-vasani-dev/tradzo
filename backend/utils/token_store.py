@@ -38,6 +38,7 @@ def save_tokens(account_id: str, tokens: dict) -> None:
     """Encrypt and persist the token bundle to Firestore."""
     ciphertext = _get_fernet().encrypt(json.dumps(tokens).encode()).decode()
     firebase_service.set_broker_token(account_id, ciphertext)
+    _register(account_id, tokens)
     _invalidate_market_token()
 
 
@@ -46,7 +47,9 @@ def get_tokens(account_id: str) -> Optional[dict]:
     ciphertext = firebase_service.get_broker_token(account_id)
     if ciphertext:
         try:
-            return json.loads(_get_fernet().decrypt(ciphertext.encode()).decode())
+            tokens = json.loads(_get_fernet().decrypt(ciphertext.encode()).decode())
+            _register(account_id, tokens)
+            return tokens
         except (InvalidToken, ValueError) as exc:
             logger.error("Stored tokens unreadable (wrong key or corrupt): %s", exc)
             return None
@@ -57,6 +60,16 @@ def get_tokens(account_id: str) -> Optional[dict]:
         logger.info("Migrating tokens for %s from legacy file to Firestore.", account_id)
         save_tokens(account_id, legacy)
     return legacy
+
+
+def _register(account_id: str, tokens) -> None:
+    """Let the IP pool route this account's calls (matched by their auth headers)."""
+    try:
+        from services import egress
+        if isinstance(tokens, dict):
+            egress.register_bundle(account_id, tokens)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def delete_tokens(account_id: str) -> None:

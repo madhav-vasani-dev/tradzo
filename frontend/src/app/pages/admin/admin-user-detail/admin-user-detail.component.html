@@ -26,6 +26,29 @@
       </div>
     </section>
 
+    <section class="cc-card">
+      <div class="cc-card-head"><h2>Static IP</h2>
+        <div class="cc-pills">
+          @if (data.staticIp?.dedicated) {
+            <button type="button" class="cc-btn" [disabled]="ipBusy" (click)="openIpPicker()">Change</button>
+            <button type="button" class="cc-btn" [disabled]="ipBusy" (click)="releaseIp()">Release</button>
+          } @else if (data.staticIp) {
+            <button type="button" class="cc-btn primary" [disabled]="ipBusy" (click)="openIpPicker()">Assign dedicated IP</button>
+          }
+          <a routerLink="/admin/ip-pool" class="cc-small" style="color:#00C2E8">IP pool</a>
+        </div></div>
+      @if (!data.staticIp) {
+        <div class="cc-small cc-err">The IP pool could not be read.</div>
+      } @else if (data.staticIp.dedicated) {
+        <div class="ud-ip"><span class="ud-ip-value">{{ data.staticIp.entry?.publicIp }}</span><span class="cc-tag live">Dedicated</span>
+          @if (data.staticIp.entry?.lastTest; as t) { <span class="cc-small" [class.cc-ok]="t.ok" [class.cc-err]="!t.ok">{{ t.ok ? '✓ test OK' : '✗ ' + t.error }}</span> }</div>
+        <div class="cc-note">All of this user's broker calls (login, orders, positions) leave from this IP. It must be whitelisted at each of their brokers.</div>
+      } @else {
+        <div class="ud-ip"><span class="ud-ip-value">{{ data.staticIp.defaultIp || 'unknown' }}</span><span class="cc-tag muted">Shared server IP</span></div>
+        <div class="cc-note">Fine for simulation. For live trading only one client per broker may use the shared IP — assign a dedicated one otherwise.</div>
+      }
+    </section>
+
     <section class="ud-section">
       <h2 class="ud-h2">Broker accounts</h2>
       <div class="ud-accounts">
@@ -37,7 +60,11 @@
             <div class="ud-facts">
               <div><div class="cc-note">Connected</div>{{ dateTime(a['connectedAt']) }}</div>
               <div><div class="cc-note">{{ a.broker === 'kotak' ? 'Last auto-login' : 'Token expires' }}</div>{{ dateTime(a.broker === 'kotak' ? a['lastLoginAt'] : a['expiresAt']) }}</div>
-              @if (a.broker === 'kotak') { <div><div class="cc-note">Server IP Kotak saw</div>{{ a['kotakSeenIp'] || '—' }}</div> }
+              <div><div class="cc-note">Sends from</div>{{ sendsFrom(a) || '—' }} <span class="cc-muted cc-small">{{ a['egressIpDedicated'] ? '(dedicated)' : '(shared)' }}</span></div>
+              @if (a.broker === 'kotak') {
+                <div><div class="cc-note">Kotak saw</div><span [class.cc-err]="a['kotakSeenIp'] && sendsFrom(a) && a['kotakSeenIp'] !== sendsFrom(a)">{{ a['kotakSeenIp'] || '—' }}</span>
+                  @if (a['kotakSeenIp'] && sendsFrom(a) && a['kotakSeenIp'] !== sendsFrom(a)) { <div class="cc-small cc-err">Different from the IP it should use — orders will be rejected.</div> }</div>
+              }
               <div><div class="cc-note">Last error</div><span [class.cc-err]="a['lastLoginError']">{{ a['lastLoginError'] || 'None' }}</span></div>
             </div>
           </div>
@@ -105,6 +132,23 @@
     </section>
   }
 </div>
+
+<p-dialog [(visible)]="showIpPicker" [modal]="true" [header]="(data?.staticIp?.dedicated ? 'Change' : 'Assign') + ' static IP · ' + name"
+          [closable]="!ipBusy" [style]="{ width: '480px', maxWidth: '95vw' }" styleClass="custom-confirm-dialog">
+  @if (freeIps.length) {
+    <label class="ud-ip-field"><span>Free IP</span>
+      <select class="cc-select" [(ngModel)]="pickIpId">
+        @for (e of freeIps; track e.id) { <option [value]="e.id">{{ e.publicIp }}{{ e.label ? ' · ' + e.label : '' }}{{ e.lastTest && !e.lastTest.ok ? ' — last test failed' : '' }}</option> }
+      </select></label>
+  } @else if (!ipError) { <p class="cc-small cc-muted">No free IPs. Add one in <a routerLink="/admin/ip-pool" style="color:#00C2E8">IP pool</a> first.</p> }
+  <p class="cc-small" style="color:#CBD5E1; line-height:1.5">{{ data?.staticIp?.dedicated ? 'Their current IP becomes free. ' : '' }}From now on their broker calls leave
+    from the new IP and Kotak logs in again. Brokers reject orders until it is whitelisted — do this outside market hours.</p>
+  @if (ipError) { <div class="cc-err cc-small">{{ ipError }}</div> }
+  <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:8px">
+    <button type="button" class="cc-btn" [disabled]="ipBusy" (click)="showIpPicker = false">Cancel</button>
+    <button type="button" class="cc-btn primary" [disabled]="ipBusy || !pickIpId" (click)="assignIp()">{{ ipBusy ? 'Assigning…' : 'Assign' }}</button>
+  </div>
+</p-dialog>
 
 <app-confirm-action-dialog [(visible)]="showConfirm" [title]="confirmTitle" [message]="confirmMsg"
   [confirmText]="confirmText" runningText="Switching…" [action]="confirmAction" (failed)="onFailed($event)"></app-confirm-action-dialog>

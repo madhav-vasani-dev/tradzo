@@ -1,0 +1,196 @@
+<div class="cc-page">
+  <div><a routerLink="/admin/control-center" class="cc-small" style="color:#00C2E8">← Control Center</a></div>
+  <div class="cc-head">
+    <div>
+      <h1 class="cc-title">IP pool</h1>
+      <div class="cc-sub" style="max-width:780px">Dedicated static IPs. A user with an IP sends every broker call — login, orders, positions — from it.
+        Everyone else uses the server's shared IP. One IP may belong to only one live client per broker.</div>
+    </div>
+    <div class="cc-pills">
+      <button type="button" class="cc-btn primary" (click)="openAdd()">Add IP</button>
+      <button type="button" class="cc-btn" [disabled]="loading" (click)="load()">{{ loading ? 'Refreshing…' : 'Refresh' }}</button>
+    </div>
+  </div>
+
+  @if (error) { <div class="cc-error-banner" role="alert">{{ error }}</div> }
+  @if (notice) { <div class="ip-notice" role="status">{{ notice }}</div> }
+  @if (loading && !data) { <div class="cc-empty">Loading…</div> }
+
+  @if (data) {
+    <div class="ip-stats">
+      <div class="cc-card"><div class="cc-note">IPs in pool</div><div class="ip-big">{{ data.summary.total }}</div>
+        <div class="cc-small cc-muted">{{ data.summary.disabled }} disabled</div></div>
+      <div class="cc-card"><div class="cc-note">Free</div><div class="ip-big cc-ok">{{ data.summary.free }}</div>
+        <div class="cc-small cc-muted">Ready to assign</div></div>
+      <div class="cc-card"><div class="cc-note">Assigned</div><div class="ip-big cc-info">{{ data.summary.assigned }}</div>
+        <div class="cc-small cc-muted">Users with their own IP</div></div>
+      <div class="cc-card" [class.ip-bad]="data.summary.problems > 0"><div class="cc-note">Problems</div>
+        <div class="ip-big" [class.cc-err]="data.summary.problems > 0" [class.cc-ok]="!data.summary.problems">{{ data.summary.problems }}</div>
+        <div class="cc-small cc-muted">Shared IPs, wrong login IP, failed tests</div></div>
+    </div>
+
+    @if (data.summary.problems > 0) {
+      <section class="cc-card ip-bad">
+        <div class="cc-card-head"><h2>Problems</h2></div>
+        <ul class="ip-problems">
+          @for (c of data.conflicts; track c.broker + c.ip) {
+            <li><span class="cc-err">● Shared IP</span> — {{ brokerName(c.broker) }}: <b>{{ c.users.join(', ') }}</b> all send live orders from {{ c.ip }}.
+              Give all but one of them a dedicated IP.</li>
+          }
+          @for (m of data.mismatches; track m.accountId) {
+            <li><span class="cc-err">● Wrong login IP</span> — {{ m.label }}: Kotak saw {{ m.seenIp }}, expected {{ m.expectedIp }}.
+              <a class="cc-link" [routerLink]="['/admin/users', m.userId]">Open user</a></li>
+          }
+          @for (e of failedTests; track e.id) {
+            <li><span class="cc-err">● Test failed</span> — {{ e.publicIp }} ({{ e.assignedUserName }}): {{ e.lastTest?.error }}</li>
+          }
+        </ul>
+      </section>
+    }
+
+    <section class="cc-card">
+      <div class="cc-card-head"><h2>Dedicated IPs</h2><span class="cc-note">Test checks which IP the internet sees when the server sends from the private IP</span></div>
+      <div class="cc-table-wrap">
+        <table class="cc-table" style="min-width: 1100px">
+          <thead><tr>
+            <th scope="col" style="width:14%">Public IP</th><th scope="col" style="width:11%">Private IP</th><th scope="col" style="width:12%">Label</th>
+            <th scope="col" style="width:13%">Assigned to</th><th scope="col" style="width:17%">Broker accounts using it</th>
+            <th scope="col" style="width:15%">Last test</th><th scope="col" style="width:18%">Actions</th></tr></thead>
+          <tbody>
+            @for (e of data.entries; track e.id) {
+              <tr [class.ip-off]="e.status === 'disabled'">
+                <td data-label="Public IP"><div class="ip-mono">{{ e.publicIp }}
+                  <button type="button" class="ip-copy" (click)="copy(e.publicIp)" aria-label="Copy IP"><i class="pi pi-copy"></i></button></div>
+                  <div class="cc-small" [class]="statusOf(e).cls">● {{ statusOf(e).text }}</div></td>
+                <td data-label="Private IP" class="ip-mono cc-small">{{ e.privateIp }}</td>
+                <td data-label="Label" class="cc-small">{{ e.label || '—' }}@if (e.allocationId) { <div class="cc-note">{{ e.allocationId }}</div> }</td>
+                <td data-label="Assigned to">
+                  @if (e.assignedUid) {
+                    <a class="cc-link" [routerLink]="['/admin/users', e.assignedUid]">{{ e.assignedUserName }}</a>
+                    <div class="cc-note">{{ when(e.assignedAt) }}@if (e.assignedBy) { · by {{ e.assignedBy }} }</div>
+                  } @else { <span class="cc-muted">—</span> }
+                </td>
+                <td data-label="Broker accounts" class="cc-small">
+                  @for (a of e.brokerAccounts; track a.accountId) {
+                    <div>{{ brokerName(a.broker) }} · {{ a.label }}@if (!a.connected) { <span class="cc-muted"> (disconnected)</span> }</div>
+                  } @empty { <span class="cc-muted">{{ e.assignedUid ? 'No broker connected yet' : '—' }}</span> }
+                </td>
+                <td data-label="Last test" class="cc-small"><span [class]="testOf(e).cls">{{ testOf(e).text }}</span>
+                  @if (testOf(e).detail) { <div class="cc-muted">{{ testOf(e).detail }}</div> }</td>
+                <td data-label="Actions">
+                  <div class="cc-pills">
+                    @if (e.status === 'free') { <button type="button" class="cc-btn primary" [disabled]="busy" (click)="openAssign(e)">Assign</button> }
+                    @if (e.status === 'assigned') { <button type="button" class="cc-btn" [disabled]="busy" (click)="release(e)">Release</button> }
+                    <button type="button" class="cc-btn" [disabled]="busy || testingId === e.id" (click)="test(e)">{{ testingId === e.id ? 'Testing…' : 'Test' }}</button>
+                    <button type="button" class="cc-btn" [disabled]="busy" (click)="openEdit(e)">Edit</button>
+                    @if (e.status !== 'assigned') {
+                      <button type="button" class="cc-btn" [disabled]="busy" (click)="toggleDisabled(e)">{{ e.status === 'disabled' ? 'Enable' : 'Disable' }}</button>
+                      <button type="button" class="cc-btn danger" [disabled]="busy" (click)="remove(e)">Remove</button>
+                    }
+                  </div>
+                </td>
+              </tr>
+            } @empty {
+              <tr><td colspan="7" class="cc-empty">No dedicated IPs yet. Add one in AWS first (private IP on the server + Elastic IP), then press
+                <b>Add IP</b>.</td></tr>
+            }
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="cc-card">
+      <div class="cc-card-head"><h2>Default (shared) server IP</h2>
+        <div class="cc-pills"><span class="ip-mono">{{ data.defaultIp || 'unknown' }}</span>
+          <button type="button" class="cc-btn" [disabled]="testingId === 'default'" (click)="testDefault()">{{ testingId === 'default' ? 'Checking…' : 'Check' }}</button></div></div>
+      <div class="cc-note" style="margin-bottom:8px">Used by every account below. Fine for simulation users; for live trading only one client per broker may use it.</div>
+      <div class="cc-table-wrap">
+        <table class="cc-table" style="min-width: 700px">
+          <thead><tr><th scope="col" style="width:28%">User</th><th scope="col" style="width:20%">Broker</th><th scope="col" style="width:32%">Account</th><th scope="col" style="width:20%">Mode</th></tr></thead>
+          <tbody>
+            @for (a of data.defaultAccounts; track a.accountId) {
+              <tr>
+                <td data-label="User"><a class="cc-link" [routerLink]="['/admin/users', a.userId]">{{ a.userName }}</a></td>
+                <td data-label="Broker" class="cc-small">{{ brokerName(a.broker) }}</td>
+                <td data-label="Account" class="cc-small">{{ a.label }}@if (!a.connected) { <span class="cc-muted"> (disconnected)</span> }</td>
+                <td data-label="Mode"><span class="cc-tag" [class.live]="a.live" [class.sim]="!a.live">{{ a.live ? 'LIVE' : 'SIMULATION' }}</span></td>
+              </tr>
+            } @empty { <tr><td colspan="4" class="cc-empty">No accounts on the shared IP.</td></tr> }
+          </tbody>
+        </table>
+      </div>
+    </section>
+  }
+</div>
+
+<p-dialog [(visible)]="showAdd" [modal]="true" header="Add IP" [closable]="!busy"
+          [style]="{ width: '520px', maxWidth: '95vw' }" styleClass="custom-confirm-dialog">
+  <p class="ip-text">Do the AWS steps first: add a private IP to the server's network card, associate a new Elastic IP with it, and add the
+    private IP to netplan. The IP is tested as soon as you save.</p>
+  <label class="ip-field"><span>Public IP (Elastic IP)</span><input class="cc-input" type="text" [(ngModel)]="addPublic" placeholder="e.g. 13.200.10.20" autocomplete="off"></label>
+  <label class="ip-field"><span>Private IP it is associated with</span><input class="cc-input" type="text" [(ngModel)]="addPrivate" placeholder="e.g. 172.31.5.10" autocomplete="off"></label>
+  <label class="ip-field"><span>AWS allocation ID (optional)</span><input class="cc-input" type="text" [(ngModel)]="addAllocation" placeholder="eipalloc-…" autocomplete="off"></label>
+  <label class="ip-field"><span>Label (optional)</span><input class="cc-input" type="text" [(ngModel)]="addLabel" placeholder="e.g. Client A" maxlength="80"></label>
+  @if (dialogError) { <div class="cc-err cc-small">{{ dialogError }}</div> }
+  <div class="ip-actions">
+    <button type="button" class="cc-btn" [disabled]="busy" (click)="showAdd = false">Cancel</button>
+    <button type="button" class="cc-btn primary" [disabled]="busy" (click)="saveAdd()">{{ busy ? 'Adding…' : 'Add and test' }}</button>
+  </div>
+</p-dialog>
+
+<p-dialog [(visible)]="showAssign" [modal]="true" [header]="'Assign ' + (assignEntry?.publicIp || '')" [closable]="!busy"
+          [style]="{ width: '560px', maxWidth: '95vw' }" styleClass="custom-confirm-dialog">
+  @if (!assignedChecklist) {
+    @if (assignEntry?.lastTest && !assignEntry?.lastTest?.ok) {
+      <div class="cc-error-banner" style="margin-bottom:10px">This IP's last test failed. Fix and test it before assigning, or the user's broker calls will fail.</div>
+    }
+    <label class="ip-field"><span>Search users</span><input class="cc-input" type="text" [(ngModel)]="assignSearch" placeholder="Name or email" autocomplete="off"></label>
+    <label class="ip-field"><span>User</span>
+      <select class="cc-select" [(ngModel)]="assignUid" (ngModelChange)="assignMoveConfirmed = false">
+        <option value="" disabled>Choose a user…</option>
+        @for (u of filteredUsers; track u.id) {
+          <option [value]="u.id">{{ u.name }}{{ u.email ? ' · ' + u.email : '' }} — {{ u.live ? 'LIVE' : 'simulation' }}{{ u.ipEntryId ? ' · has an IP' : '' }}</option>
+        }
+      </select></label>
+    @if (assignTargetCurrentIp) {
+      <label class="ip-check"><input type="checkbox" [(ngModel)]="assignMoveConfirmed">
+        <span>{{ assignTarget?.name }} already has <b>{{ assignTargetCurrentIp }}</b>. Move them to {{ assignEntry?.publicIp }} — the old IP becomes free.</span></label>
+    }
+    <p class="ip-text cc-small">From the moment you assign, this user's broker calls leave from {{ assignEntry?.publicIp }}, and Kotak logs in again from it.
+      Their brokers reject orders until they whitelist it, so do this outside market hours.</p>
+    @if (dialogError) { <div class="cc-err cc-small">{{ dialogError }}</div> }
+    <div class="ip-actions">
+      <button type="button" class="cc-btn" [disabled]="busy" (click)="showAssign = false">Cancel</button>
+      <button type="button" class="cc-btn primary" [disabled]="busy || !assignUid" (click)="saveAssign()">{{ busy ? 'Assigning…' : 'Assign' }}</button>
+    </div>
+  } @else {
+    <p class="ip-text"><b>{{ assignedChecklist.ip }}</b> is now {{ assignedChecklist.name }}'s IP. Ask them to whitelist it:</p>
+    <ul class="ip-checklist">
+      @if (!assignedChecklist.brokers.length) { <li>No broker connected yet — they whitelist it when they connect one (the app shows the IP).</li> }
+      @for (b of assignedChecklist.brokers; track b) {
+        <li><b>{{ b }}</b>:
+          @if (b === 'Kotak Neo') { Neo API dashboard → their app → Add IP (as primary). Then check the account shows this IP after its next login. }
+          @else if (b === 'Upstox') { Upstox Developer Apps → their app → static IP. }
+          @else if (b === 'Jainam') { ask their Jainam RM / XTS support to whitelist it. }
+          @else { whitelist it in the broker's API settings. }
+        </li>
+      }
+    </ul>
+    <div class="ip-actions">
+      <button type="button" class="cc-btn" (click)="copy(assignedChecklist.ip)">Copy IP</button>
+      <button type="button" class="cc-btn primary" (click)="showAssign = false">Done</button>
+    </div>
+  }
+</p-dialog>
+
+<p-dialog [(visible)]="showEdit" [modal]="true" [header]="'Edit ' + (editEntry?.publicIp || '')" [closable]="!busy"
+          [style]="{ width: '480px', maxWidth: '95vw' }" styleClass="custom-confirm-dialog">
+  <label class="ip-field"><span>Label</span><input class="cc-input" type="text" [(ngModel)]="editLabel" maxlength="80"></label>
+  <label class="ip-field"><span>AWS allocation ID</span><input class="cc-input" type="text" [(ngModel)]="editAllocation" autocomplete="off"></label>
+  <label class="ip-field"><span>Notes</span><textarea class="cc-input" rows="3" [(ngModel)]="editNotes" maxlength="500"></textarea></label>
+  @if (dialogError) { <div class="cc-err cc-small">{{ dialogError }}</div> }
+  <div class="ip-actions">
+    <button type="button" class="cc-btn" [disabled]="busy" (click)="showEdit = false">Cancel</button>
+    <button type="button" class="cc-btn primary" [disabled]="busy" (click)="saveEdit()">{{ busy ? 'Saving…' : 'Save' }}</button>
+  </div>
+</p-dialog>

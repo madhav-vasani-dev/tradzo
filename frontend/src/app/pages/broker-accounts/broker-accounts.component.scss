@@ -689,3 +689,6 @@
   }
 }
 
+.ip-value { display: inline-flex; align-items: center; gap: 8px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.ip-copy { background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.15); color: #E2E8F0; border-radius: 6px; padding: 1px 8px; cursor: pointer; font-size: 0.72rem; font-family: inherit; }
+.ip-shared-note { display: flex; gap: 8px; align-items: flex-start; color: #8B95B0; font-size: 0.78rem; margin-top: 8px; i { margin-top: 2px; } }

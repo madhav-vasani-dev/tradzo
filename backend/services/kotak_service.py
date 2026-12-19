@@ -70,6 +70,7 @@ import httpx
 import pytz
 
 from config import settings
+from services import egress
 
 log = logging.getLogger("tradzo.kotak")
 IST = pytz.timezone("Asia/Kolkata")
@@ -322,7 +323,7 @@ async def _send(method: str, url: str, *, headers: dict, params: dict | None = N
         kwargs["json"] = json_body
     if jdata is not None:
         kwargs["data"] = {"jData": json.dumps(jdata, separators=(",", ":"))}
-    async with httpx.AsyncClient(timeout=_timeout()) as client:
+    async with egress.async_client(timeout=_timeout()) as client:   # from the client's own IP
         resp = await client.request(method, url, **kwargs)
     try:
         body = resp.json() if resp.content else {}
@@ -378,6 +379,7 @@ async def login(account_id: str, creds: dict) -> KotakSession:
     access_token = str(creds["accessToken"]).strip()
     ucc = str(creds["ucc"]).strip().upper()
     mobile = normalise_mobile(creds["mobileNumber"])
+    egress.register(account_id, access_token)      # login calls leave from the client's IP
 
     # Never submit a code that is about to roll over — it can expire in flight.
     remaining = 30 - (time.time() % 30)
@@ -538,6 +540,16 @@ def forget(account_id: str) -> None:
         _cache.pop(account_id, None)
 
 
+def drop_session(account_id: str) -> None:
+    """Throw the session away (memory and store) so the next call logs in again — used when the
+    account's outgoing IP changes, because Kotak wants the session from the order IP."""
+    forget(account_id)
+    from utils import token_store
+    tokens = token_store.get_tokens(account_id) or {}
+    if tokens.get("session") or tokens.get("access_token"):
+        token_store.save_tokens(account_id, {"broker": "kotak"})
+
+
 async def ensure_session(account_id: str, *, force: bool = False,
                          stale: KotakSession | None = None) -> KotakSession:
     """Return a usable session for the account, logging in if needed.
@@ -627,7 +639,8 @@ def _session_from(handle_or_session: str | KotakSession) -> KotakSession:
     # Prefer a newer cached session for the same account (e.g. after a mid-day re-login).
     cached = cached_session(sess.account_id)
     if cached and cached.created_at >= sess.created_at:
-        return cached
+        sess = cached
+    egress.register(sess.account_id, sess.access_token, sess.auth)   # route by its headers
     return sess
 
 
@@ -1284,13 +1297,13 @@ async def daily_login_all() -> dict:
 async def _check_static_ip(sess: KotakSession) -> str:
     """Record the IP Kotak sees; warn when it differs from the configured static IP."""
     ip = await client_ip(sess)
-    expected = str(getattr(settings, "kotak_expected_static_ip", "") or "").strip()
+    expected = egress.expected_public_ip(sess.account_id) or ""
     try:
         from services import firebase_service
         update = {"kotakSeenIp": ip or None}
         if expected and ip and ip != expected:
-            update["lastLoginError"] = (f"Kotak sees this server as {ip}, but the whitelisted static IP "
-                                        f"is configured as {expected}. Orders will be rejected.")
+            update["lastLoginError"] = (f"Kotak sees this account's calls coming from {ip}, but its static "
+                                        f"IP is {expected}. Orders will be rejected.")
         firebase_service.update_broker_account(sess.account_id, update)
     except Exception as exc:  # noqa: BLE001
         log.debug("Could not record Kotak client IP: %s", exc)

@@ -22,7 +22,7 @@ from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 
 from config import settings
-from services import firebase_service, jainam_service, kotak_service, upstox_service
+from services import egress, firebase_service, jainam_service, kotak_service, upstox_service
 from utils import credentials_store
 from utils import logger as activity
 from utils import token_store
@@ -92,9 +92,10 @@ async def upstox_callback(
         return _frontend_redirect("error=invalid_state&broker=upstox")
 
     try:
-        tokens = await upstox_service.exchange_code_for_tokens(
-            code, pending["api_key"], pending["api_secret"]
-        )
+        with egress.for_user(pending["user_id"]):        # from the client's own static IP
+            tokens = await upstox_service.exchange_code_for_tokens(
+                code, pending["api_key"], pending["api_secret"]
+            )
     except Exception as exc:  # noqa: BLE001
         log.error("Upstox token exchange failed: %s", exc)
         return _frontend_redirect("error=token_exchange_failed&broker=upstox")
@@ -141,6 +142,7 @@ async def upstox_callback(
         userId=pending["user_id"],
         metadata={"broker": "upstox", "brokerAccountId": broker_user_id},
     )
+    egress.after_connect(pending["user_id"], account_id)
     return _frontend_redirect("status=success&broker=upstox")
 
 
@@ -165,9 +167,10 @@ async def _login_and_persist_jainam(
     connect so a reconnect doesn't overwrite the original connection date.
     """
     try:
-        session = await jainam_service.login_interactive(
-            creds["interactiveApiKey"], creds["interactiveApiSecret"]
-        )
+        with egress.for_user(user_id):                    # from the client's own static IP
+            session = await jainam_service.login_interactive(
+                creds["interactiveApiKey"], creds["interactiveApiSecret"]
+            )
     except RuntimeError as exc:
         raise HTTPException(status_code=400, detail=f"Jainam login failed: {exc}")
 
@@ -180,7 +183,8 @@ async def _login_and_persist_jainam(
     md_secret = creds.get("marketDataApiSecret", "")
     if md_key and md_secret:
         try:
-            md = await jainam_service.login_marketdata(md_key, md_secret)
+            with egress.for_user(user_id):
+                md = await jainam_service.login_marketdata(md_key, md_secret)
             md_token = md.get("token")
         except RuntimeError as exc:
             log.warning("Jainam market-data login failed (non-fatal): %s", exc)
@@ -231,6 +235,7 @@ async def _login_and_persist_jainam(
         userId=user_id,
         metadata={"broker": "jainam", "brokerAccountId": broker_user_id},
     )
+    egress.after_connect(user_id, account_id)
     return {"status": "connected", "accountId": account_id, "brokerAccountId": broker_user_id}
 
 
@@ -320,7 +325,8 @@ async def _login_and_persist_kotak(user_id: str, creds: dict, *, account_id: str
     temp_id = account_id or f"pending-{user_id}-{ucc}"
     try:
         kotak_service.validate_credentials(creds)
-        sess = await kotak_service.login(temp_id, creds)
+        with egress.for_user(user_id):                    # from the client's own static IP
+            sess = await kotak_service.login(temp_id, creds)
     except (ValueError, kotak_service.KotakError) as exc:
         if account_id:
             kotak_service.mark_login_failed(account_id, str(exc))
@@ -356,6 +362,7 @@ async def _login_and_persist_kotak(user_id: str, creds: dict, *, account_id: str
     sess.account_id = new_id
     kotak_service.forget(temp_id)
     kotak_service._remember(sess)
+    egress.after_connect(user_id, new_id)
 
     ip = await kotak_service._check_static_ip(sess)
     activity.log_activity(
@@ -412,7 +419,7 @@ async def kotak_status(account_id: str, current_user: dict = Depends(get_current
         "sessionCreatedAt": sess.created_at,
         "sessionExpiresAt": sess.expires_at,
         "serverIpSeenByKotak": ip,
-        "expectedStaticIp": settings.kotak_expected_static_ip or None,
+        "expectedStaticIp": egress.expected_public_ip(account_id),
         "funds": funds,
     }
 

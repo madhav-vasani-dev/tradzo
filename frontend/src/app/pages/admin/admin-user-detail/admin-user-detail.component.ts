@@ -1,9 +1,13 @@
 import { Component, OnDestroy, OnInit, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
+import { FormsModule } from '@angular/forms';
 import { ToastModule } from 'primeng/toast';
+import { DialogModule } from 'primeng/dialog';
 import { MessageService } from 'primeng/api';
 import { AdminService } from '../../../core/services/admin.service';
+import { IpPoolService } from '../../../core/services/ip-pool.service';
+import { IpPoolEntry } from '../../../models/ip-pool.model';
 import { AdminDeploymentRow, AdminUserDetail } from '../../../models/admin.model';
 import { UserStrategy } from '../../../models/strategy.model';
 import { DeploymentActionsComponent } from '../../../shared/components/deployment-actions/deployment-actions.component';
@@ -13,7 +17,7 @@ import { ConfirmActionDialogComponent } from '../../../shared/components/confirm
 @Component({
   selector: 'app-admin-user-detail',
   standalone: true,
-  imports: [CommonModule, RouterLink, ToastModule, DeploymentActionsComponent, ConfirmActionDialogComponent],
+  imports: [CommonModule, FormsModule, RouterLink, ToastModule, DialogModule, DeploymentActionsComponent, ConfirmActionDialogComponent],
   templateUrl: './admin-user-detail.component.html',
   styleUrl: './admin-user-detail.component.scss',
   providers: [MessageService]
@@ -23,12 +27,20 @@ export class AdminUserDetailComponent implements OnInit, OnDestroy {
   private router = inject(Router);
   private adminService = inject(AdminService);
   private messageService = inject(MessageService);
+  private ipPool = inject(IpPoolService);
 
   uid = '';
   data: AdminUserDetail | null = null;
   loading = true;
   error = '';
   togglingRole = false;
+
+  // static IP (IP pool)
+  showIpPicker = false;
+  freeIps: IpPoolEntry[] = [];
+  pickIpId = '';
+  ipBusy = false;
+  ipError = '';
 
   showConfirm = false;
   confirmTitle = '';
@@ -81,6 +93,59 @@ export class AdminUserDetailComponent implements OnInit, OnDestroy {
       this.messageService.add({ severity: 'error', summary: 'Error', detail: 'Could not update role.' });
     } finally {
       this.togglingRole = false;
+    }
+  }
+
+  // ── static IP ─────────────────────────────────────────────────────────────
+
+  /** The public IP this account's broker calls leave from. */
+  sendsFrom(a: Record<string, any>): string | null {
+    return a['egressIp'] || this.data?.staticIp?.entry?.publicIp || this.data?.staticIp?.defaultIp || null;
+  }
+
+  async openIpPicker() {
+    this.ipError = ''; this.pickIpId = ''; this.freeIps = []; this.showIpPicker = true;
+    try {
+      const ov = await this.ipPool.overview();
+      this.freeIps = ov.entries.filter(e => e.status === 'free');
+      this.pickIpId = this.freeIps[0]?.id || '';
+    } catch (err: any) {
+      this.ipError = err?.message || 'Could not load the IP pool.';
+    }
+  }
+
+  async assignIp() {
+    if (!this.pickIpId || this.ipBusy) return;
+    this.ipBusy = true;
+    this.ipError = '';
+    try {
+      const e = await this.ipPool.assign(this.pickIpId, this.uid, !!this.data?.staticIp?.dedicated);
+      this.showIpPicker = false;
+      await this.load(true);
+      this.messageService.add({ severity: 'success', summary: `${e.publicIp} assigned`,
+        detail: `${this.name} must whitelist ${e.publicIp} at each broker before the next order.`, life: 8000 });
+    } catch (err: any) {
+      this.ipError = err?.message || 'Could not assign the IP.';
+    } finally {
+      this.ipBusy = false;
+    }
+  }
+
+  async releaseIp() {
+    const e = this.data?.staticIp?.entry;
+    if (!e || this.ipBusy) return;
+    if (!confirm(`Release ${e.publicIp} from ${this.name}?\n\nTheir broker calls switch to the shared server IP ` +
+      `${this.data?.staticIp?.defaultIp || ''} right away, and Kotak logs in again. Their brokers reject orders unless ` +
+      `that IP is whitelisted for them.`)) return;
+    this.ipBusy = true;
+    try {
+      await this.ipPool.release(e.id);
+      await this.load(true);
+      this.messageService.add({ severity: 'success', summary: `${e.publicIp} released`, life: 4000 });
+    } catch (err: any) {
+      this.messageService.add({ severity: 'error', summary: 'Release failed', detail: err?.message, life: 6000 });
+    } finally {
+      this.ipBusy = false;
     }
   }
 

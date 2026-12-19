@@ -3,6 +3,7 @@
 Run locally:
     uvicorn main:app --reload --port 8000
 """
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 
@@ -12,13 +13,23 @@ from fastapi.middleware.cors import CORSMiddleware
 from config import settings
 from routers import admin, broker, deployments, execution, health, notifications, seasonality
 from scheduler import shutdown_scheduler, start_scheduler
-from services import firebase_service, live_feed_service
+from services import egress, firebase_service, live_feed_service
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
 )
 log = logging.getLogger("tradzo")
+
+
+async def _ip_pool_startup() -> None:
+    """Learn the default public IP and stamp every broker account's outgoing IP (display)."""
+    try:
+        ip = await egress.detect_default_ip()
+        n = await asyncio.to_thread(egress.sync_all)
+        log.info("IP pool ready: default IP %s, %d broker account(s) updated.", ip or "unknown", n)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("IP pool startup sync failed: %s", exc)
 
 
 @asynccontextmanager
@@ -29,6 +40,7 @@ async def lifespan(app: FastAPI):
     # Long-lived websocket + mark-to-market loop; must live on the app's event loop
     # (scheduler jobs run in worker threads with their own short-lived loops).
     live_feed_service.start()
+    app.state.ip_pool_startup = asyncio.create_task(_ip_pool_startup())
     log.info("Tradzo backend started on port %s.", settings.port)
     yield
     # Shutdown

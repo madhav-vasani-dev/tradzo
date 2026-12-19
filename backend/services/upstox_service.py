@@ -14,6 +14,8 @@ from datetime import datetime, time, timedelta
 from urllib.parse import urlencode
 
 import httpx
+
+from services import egress
 import pytz
 
 from config import settings
@@ -92,7 +94,7 @@ async def exchange_code_for_tokens(code: str, api_key: str, api_secret: str) -> 
     }
     headers = {"accept": "application/json", "Content-Type": "application/x-www-form-urlencoded"}
 
-    async with httpx.AsyncClient(timeout=20) as client:
+    async with egress.async_client(timeout=20) as client:
         resp = await client.post(TOKEN_URL, data=data, headers=headers)
 
     if resp.status_code != 200:
@@ -113,7 +115,7 @@ async def place_order(access_token: str, order: dict) -> dict:
         "Content-Type": "application/json",
         "Authorization": f"Bearer {access_token}",
     }
-    async with httpx.AsyncClient(timeout=20) as client:
+    async with egress.async_client(timeout=20) as client:
         resp = await client.post(PLACE_ORDER_URL, json=order, headers=headers)
 
     payload = resp.json() if resp.content else {}

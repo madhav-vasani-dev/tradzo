@@ -47,6 +47,7 @@ def save_credentials(account_id: str, creds: dict) -> None:
     """Encrypt and persist the credential bundle to Firestore."""
     ciphertext = _get_fernet().encrypt(json.dumps(creds).encode()).decode()
     firebase_service.set_broker_credentials(account_id, ciphertext)
+    _register(account_id, creds)
 
 
 def get_credentials(account_id: str) -> Optional[dict]:
@@ -54,7 +55,9 @@ def get_credentials(account_id: str) -> Optional[dict]:
     ciphertext = firebase_service.get_broker_credentials(account_id)
     if ciphertext:
         try:
-            return json.loads(_get_fernet().decrypt(ciphertext.encode()).decode())
+            creds = json.loads(_get_fernet().decrypt(ciphertext.encode()).decode())
+            _register(account_id, creds)
+            return creds
         except (InvalidToken, ValueError) as exc:
             logger.error("Stored credentials unreadable (wrong key or corrupt): %s", exc)
             return None
@@ -65,6 +68,16 @@ def get_credentials(account_id: str) -> Optional[dict]:
         logger.info("Migrating credentials for %s from legacy file to Firestore.", account_id)
         save_credentials(account_id, legacy)
     return legacy
+
+
+def _register(account_id: str, creds) -> None:
+    """Let the IP pool route this account's calls (matched by their auth headers)."""
+    try:
+        from services import egress
+        if isinstance(creds, dict):
+            egress.register_bundle(account_id, creds)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def delete_credentials(account_id: str) -> None:

@@ -4,9 +4,13 @@ services:
   web:
     build: .
     restart: always
+    # Host network: the app must see the server's secondary private IPs to send each client's
+    # broker calls from that client's static IP (IP pool). It listens on 127.0.0.1 only;
+    # Caddy (also on the host network) is the only thing exposed.
+    network_mode: host
     environment:
       - PORT=8080
-      - HOST=0.0.0.0
+      - HOST=127.0.0.1
       - CORS_ORIGINS=${CORS_ORIGINS:-https://madhav-vasani-dev.github.io,http://localhost:4200}
       - FRONTEND_BASE_URL=${FRONTEND_BASE_URL:-https://madhav-vasani-dev.github.io/tradzo}
       - UPSTOX_REDIRECT_URI=${UPSTOX_REDIRECT_URI}
@@ -18,21 +22,18 @@ services:
       - ENABLE_SCHEDULER=${ENABLE_SCHEDULER:-true}
       - FIREBASE_CREDENTIALS_JSON=${FIREBASE_CREDENTIALS_JSON}
       - KOTAK_EXPECTED_STATIC_IP=${KOTAK_EXPECTED_STATIC_IP:-}
+      - SERVER_PUBLIC_IP=${SERVER_PUBLIC_IP:-}
       - KOTAK_DAILY_LOGIN_TIME=${KOTAK_DAILY_LOGIN_TIME:-08:45}
       - CRUDE_TRADING_ENABLED=${CRUDE_TRADING_ENABLED:-true}
       - CRUDE_ENTRY_TIME=${CRUDE_ENTRY_TIME:-15:30}
       - CRUDE_EXIT_TIME_SUMMER=${CRUDE_EXIT_TIME_SUMMER:-23:24}
       - CRUDE_EXIT_TIME_WINTER=${CRUDE_EXIT_TIME_WINTER:-23:50}
       - CRUDE_SKIP_OPTION_EXPIRY_DAY=${CRUDE_SKIP_OPTION_EXPIRY_DAY:-true}
-    expose:
-      - "8080"
 
   caddy:
     image: caddy:2-alpine
     restart: always
-    ports:
-      - "80:80"
-      - "443:443"
+    network_mode: host          # binds 80/443 on the server directly
     environment:
       - BACKEND_DOMAIN=${BACKEND_DOMAIN}
     volumes:

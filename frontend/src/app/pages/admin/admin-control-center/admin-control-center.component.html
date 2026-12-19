@@ -38,7 +38,7 @@
               <div class="cc-issue-title">{{ i.title }}</div>
               @if (i.detail) { <div class="cc-note">{{ i.detail }}</div> }
               <button type="button" class="cc-link cc-small" (click)="openIssue(i)">
-                {{ i.link === 'user' ? 'Open user' : i.link === 'market-data' ? 'Open market data' : 'View system events' }}
+                {{ i.link === 'user' ? 'Open user' : i.link === 'market-data' ? 'Open market data' : i.link === 'ip-pool' ? 'Open IP pool' : 'View system events' }}
               </button>
             </div>
           }

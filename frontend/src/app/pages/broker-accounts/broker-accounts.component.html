@@ -106,14 +106,18 @@
                 <span class="ad-label">Connected On</span>
                 <span class="ad-value">{{ formatDate(account?.connectedAt) }}</span>
               </div>
+              @if (meta.name !== 'delta') {
+                <div class="account-row">
+                  <span class="ad-label">Your static IP (whitelist this)</span>
+                  <span class="ad-value ip-value">{{ ipFor(account) || '—' }}
+                    @if (ipFor(account)) { <button type="button" class="ip-copy" (click)="copyIp(ipFor(account))">{{ ipCopied ? 'Copied' : 'Copy' }}</button> }
+                  </span>
+                </div>
+              }
               @if (meta.name === 'kotak') {
                 <div class="account-row">
                   <span class="ad-label">Daily Login</span>
                   <span class="ad-value">Automatic (TOTP) · last {{ formatDate(account?.lastLoginAt) }}</span>
-                </div>
-                <div class="account-row">
-                  <span class="ad-label">Server IP (whitelist)</span>
-                  <span class="ad-value">{{ account?.kotakSeenIp || '—' }}</span>
                 </div>
               } @else {
                 <div class="account-row">
@@ -122,6 +126,19 @@
                 </div>
               }
             </div>
+
+            @if (meta.name !== 'delta' && ipFor(account) && !ipDedicated(account)) {
+              <div class="ip-shared-note">
+                <i class="pi pi-info-circle"></i>
+                <span>Shared server IP — ask the admin for a dedicated IP before live trading.</span>
+              </div>
+            }
+            @if (meta.name === 'kotak' && ipMismatch(account)) {
+              <div class="reauth-banner">
+                <i class="pi pi-exclamation-triangle"></i>
+                <span>Kotak saw your last login from {{ account?.kotakSeenIp }}, not your static IP {{ ipFor(account) }}. Orders will be rejected until the next login from the right IP.</span>
+              </div>
+            }
 
             @if (meta.name === 'kotak' && account?.lastLoginError) {
               <div class="reauth-banner">
@@ -249,6 +266,8 @@
   <app-connect-broker-dialog
     [(visible)]="dialogVisible"
     [meta]="dialogMeta"
+    [staticIp]="myIp"
+    [staticIpDedicated]="myIpDedicated"
     (connected)="onBrokerConnected()"
   ></app-connect-broker-dialog>
 

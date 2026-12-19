@@ -85,6 +85,7 @@ export class AdminControlCenterComponent implements OnInit, OnDestroy {
   openIssue(i: AdminIssue) {
     if (i.link === 'user' && i.userId) this.router.navigate(['/admin/users', i.userId]);
     else if (i.link === 'market-data') this.router.navigate(['/admin/market-data']);
+    else if (i.link === 'ip-pool') this.router.navigate(['/admin/ip-pool']);
     else document.getElementById('cc-events')?.scrollIntoView({ behavior: 'smooth' });
   }
 

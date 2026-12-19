@@ -310,3 +310,9 @@
 }
 
 @keyframes cbd-spin { to { transform: rotate(360deg); } }
+
+.cbd-ip { border: 1px solid rgba(0,194,232,0.35); background: rgba(0,194,232,0.06); border-radius: 10px; padding: 0.7rem 0.85rem; margin-bottom: 1rem; }
+.cbd-ip-row { display: flex; align-items: center; gap: 0.6rem; margin-top: 4px; }
+.cbd-ip-value { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 700; font-size: 1.05rem; color: #fff; }
+.cbd-ip-copy { background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.15); color: #E2E8F0; border-radius: 6px; padding: 2px 10px; cursor: pointer; font-size: 0.8rem; }
+.cbd-ip-note { color: #8B95B0; font-size: 0.78rem; margin-top: 6px; line-height: 1.4; }

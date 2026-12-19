@@ -9,7 +9,7 @@ from google.cloud.firestore_v1.base_query import FieldFilter
 
 from services import deployment_actions as da
 from services import execution_service as ex
-from services import firebase_service, market_data_sources, position_service
+from services import egress, firebase_service, market_data_sources, position_service
 
 log = logging.getLogger("tradzo.admin.overview")
 
@@ -97,7 +97,7 @@ def account_health(acc: dict) -> dict:
 
 ACCOUNT_KEYS = ("id", "userId", "broker", "displayName", "brokerAccountId", "isConnected", "needsReauth",
                 "connectedAt", "lastRefreshedAt", "expiresAt", "autoLogin", "lastLoginAt", "lastLoginError",
-                "kotakSeenIp", "isMarketDataSource")
+                "kotakSeenIp", "isMarketDataSource", "egressIp", "egressIpDedicated")
 DEP_KEYS = ("id", "userId", "strategyId", "strategyCode", "strategyName", "brokerAccountId", "brokerName",
             "deployedAmount", "multiplier", "stockMultipliers", "status", "statusUpdatedAt", "deployedAt",
             "pausedByAdmin", "lockedReason", "lastTradedAt", "offAfterToday", "settingsUpdatedAt")
@@ -188,6 +188,11 @@ def _issues(users, deps_rows, accounts, system_logs, md_active) -> list[dict]:
     return sorted(out, key=lambda i: order.get(i["level"], 3))
 
 
+def _sorted_issues(items: list[dict]) -> list[dict]:
+    order = {"error": 0, "warning": 1, "info": 2}
+    return sorted(items, key=lambda i: order.get(i["level"], 3))
+
+
 def overview() -> dict:
     today = ex._today()
     users = _stream("users")
@@ -265,7 +270,8 @@ def overview() -> dict:
         "marketData": {"activeSourceId": md_active, "usable": bool(md_token),
                        "sources": [market_data_sources.public(s) for s in market_data_sources.list_sources(True)]},
         "kpis": kpis,
-        "issues": _issues(users, dep_rows, accounts, system_logs, md_active),
+        "issues": _sorted_issues(_issues(users, dep_rows, accounts, system_logs, md_active)
+                                 + egress.issues(users, accounts_list)),
         "users": user_rows,
         "deployments": dep_rows,
         "events": [_clean(l, LOG_KEYS) for l in system_logs[:100]],
@@ -305,10 +311,19 @@ def user_detail(uid: str) -> dict:
                  "live": u.get("paperTrading", True) is False, "createdAt": _iso(u.get("createdAt")),
                  "modeChangedAt": _iso(u.get("modeChangedAt")), "modeChangedBy": u.get("modeChangedBy")},
         "accounts": [{**_clean(a, ACCOUNT_KEYS), **{"health": account_health(a)}} for a in accounts_list],
+        "staticIp": _static_ip(uid),
         "deployments": _deployment_rows(deps, by_dep, stale_by_dep, prechecks, accounts),
         "positions": [_clean(p, POS_KEYS) for p in sorted(positions + stale, key=lambda p: str(p.get("entryAt") or ""))],
         "log": [{**_clean(l, LOG_KEYS), "system": not l.get("userId")} for l in mine[:100]],
     }
+
+
+def _static_ip(uid: str) -> dict | None:
+    try:
+        return egress.user_info(uid)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("IP pool unavailable for user %s: %s", uid, exc)
+        return None
 
 
 def set_user_mode(uid: str, live: bool, actor: dict) -> dict:

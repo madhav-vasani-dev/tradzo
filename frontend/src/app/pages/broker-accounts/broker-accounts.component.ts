@@ -35,9 +35,19 @@ export class BrokerAccountsComponent implements OnInit, OnDestroy {
   dialogMeta: BrokerMeta | null = null;
 
   private sub?: Subscription;
+  private userSub?: Subscription;
+
+  /** The user's static IP (from the IP pool), and whether it is their own or the shared server IP. */
+  myIp: string | null = null;
+  myIpDedicated = false;
+  ipCopied = false;
 
   ngOnInit() {
     this.loadAccounts();
+    this.userSub = this.authService.currentUser$.subscribe(u => {
+      this.myIp = u?.egressIp || null;
+      this.myIpDedicated = !!u?.egressIpDedicated;
+    });
   }
 
   private loadAccounts() {
@@ -68,7 +78,31 @@ export class BrokerAccountsComponent implements OnInit, OnDestroy {
     });
   }
 
-  ngOnDestroy() { this.sub?.unsubscribe(); }
+  ngOnDestroy() { this.sub?.unsubscribe(); this.userSub?.unsubscribe(); }
+
+  /** The IP this account's broker calls leave from — what the user whitelists at the broker. */
+  ipFor(account: BrokerAccount | undefined): string | null {
+    return account?.egressIp || this.myIp;
+  }
+
+  ipDedicated(account: BrokerAccount | undefined): boolean {
+    return account?.egressIp ? !!account.egressIpDedicated : this.myIpDedicated;
+  }
+
+  /** Kotak saw the account's calls from an IP other than the one it should use. */
+  ipMismatch(account: BrokerAccount | undefined): boolean {
+    const ip = this.ipFor(account);
+    return !!(account?.kotakSeenIp && ip && account.kotakSeenIp !== ip);
+  }
+
+  async copyIp(ip: string | null) {
+    if (!ip) return;
+    try {
+      await navigator.clipboard.writeText(ip);
+      this.ipCopied = true;
+      setTimeout(() => (this.ipCopied = false), 1800);
+    } catch { /* clipboard blocked: the IP is on screen */ }
+  }
 
   /** The account doc for a broker, whether connected or disconnected. */
   getAccount(broker: string): BrokerAccount | undefined {

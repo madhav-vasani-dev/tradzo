@@ -39,6 +39,9 @@ class Settings(BaseSettings):
     # Optional: the server's public IP the clients whitelist on the Neo API dashboard. When set,
     # a mismatch with the IP Kotak reports at login is flagged on the account.
     kotak_expected_static_ip: str = ""
+    # The server's default public IP (used by everyone without a dedicated IP from the IP pool).
+    # Detected automatically when empty.
+    server_public_ip: str = ""
 
     # Delta Exchange — Indian endpoint (broker kept for future crypto strategies).
     delta_exchange_base_url: str = "https://api.india.delta.exchange/v2"

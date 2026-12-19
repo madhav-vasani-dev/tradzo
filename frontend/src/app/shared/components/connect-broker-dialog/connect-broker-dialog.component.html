@@ -40,6 +40,24 @@
         </ol>
       }
 
+      <!-- The static IP to whitelist at the broker (SEBI) -->
+      @if (meta.showStaticIp) {
+        <div class="cbd-ip">
+          <div class="cbd-url-label">Your static IP — whitelist this at {{ meta.label }}</div>
+          @if (staticIp) {
+            <div class="cbd-ip-row">
+              <span class="cbd-ip-value">{{ staticIp }}</span>
+              <button type="button" class="cbd-ip-copy" (click)="copyIp()">{{ ipCopied ? 'Copied' : 'Copy' }}</button>
+            </div>
+            @if (!staticIpDedicated) {
+              <div class="cbd-ip-note">This is the server's shared IP. Before trading live, ask the Tradzo admin whether you need a dedicated IP.</div>
+            }
+          } @else {
+            <div class="cbd-ip-note">Not available yet — ask the Tradzo admin for your static IP.</div>
+          }
+        </div>
+      }
+
       <!-- URLs to register in the broker's developer app (copyable) -->
       @if (meta.setupUrls?.length) {
         <div class="cbd-urls">

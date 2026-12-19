@@ -1,0 +1,15 @@
+@use '../cc-shared';
+:host { display: block; }
+.ip-stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(200px, 100%), 1fr)); gap: 0.75rem; }
+.ip-big { font-size: 1.4rem; font-weight: 700; }
+.ip-bad { border-color: rgba(239,68,68,0.4); }
+.ip-notice { color: #4ADE80; background: rgba(34,197,94,0.08); border: 1px solid rgba(34,197,94,0.25); border-radius: 10px; padding: 0.6rem 0.9rem; font-size: 0.85rem; }
+.ip-problems { margin: 0; padding-left: 1.1rem; display: flex; flex-direction: column; gap: 6px; font-size: 0.85rem; color: #CBD5E1; }
+.ip-mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 600; display: inline-flex; align-items: center; gap: 6px; }
+.ip-copy { background: none; border: none; color: #8B95B0; cursor: pointer; padding: 2px; &:hover { color: #00C2E8; } }
+.ip-off { opacity: 0.55; }
+.ip-text { color: #CBD5E1; font-size: 0.88rem; line-height: 1.5; margin: 0 0 12px; }
+.ip-field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; font-size: 0.8rem; color: #8B95B0; textarea { resize: vertical; } }
+.ip-check { display: flex; gap: 0.6rem; align-items: flex-start; font-size: 0.85rem; color: #CBD5E1; margin-bottom: 12px; input { margin-top: 3px; } }
+.ip-checklist { margin: 0 0 12px; padding-left: 1.1rem; display: flex; flex-direction: column; gap: 8px; font-size: 0.85rem; color: #CBD5E1; }
+.ip-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }

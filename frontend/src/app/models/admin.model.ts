@@ -1,4 +1,5 @@
 import { DeploymentState } from './strategy.model';
+import { UserStaticIp } from './ip-pool.model';
 
 export type AccountState = 'ready' | 'expired' | 'login_failed' | 'disconnected' | 'missing';
 
@@ -8,7 +9,7 @@ export interface AdminIssue {
   title: string;
   detail?: string;
   userId?: string;
-  link?: 'events' | 'user' | 'market-data';
+  link?: 'events' | 'user' | 'market-data' | 'ip-pool';
 }
 
 export interface AdminDeploymentRow {
@@ -111,6 +112,8 @@ export interface AdminUserDetail {
   deployments: AdminDeploymentRow[];
   positions: Record<string, any>[];
   log: AdminLogRow[];
+  /** Dedicated static IP (IP pool), or the shared default. Null if the pool couldn't be read. */
+  staticIp: UserStaticIp | null;
 }
 
 export interface MarketDataAdmin {

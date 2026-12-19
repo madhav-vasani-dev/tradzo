@@ -74,6 +74,12 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    // ── IP pool (per-client static IPs) ──────────────────────────────────────
+    // Managed only through the backend admin API.
+    match /ipPool/{id} {
+      allow read, write: if false;
+    }
+
     // ── positions (individual legs) ──────────────────────────────────────────
     // Created by backend Admin SDK. Readable by owner or admin.
     match /positions/{id} {

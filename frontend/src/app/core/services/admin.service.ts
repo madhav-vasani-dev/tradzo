@@ -103,6 +103,9 @@ export class AdminService {
     return data as T;
   }
 
+  /** Authenticated call to any admin backend endpoint (used by feature services, e.g. the IP pool). */
+  request<T = any>(path: string, method = 'GET', body?: unknown): Promise<T> { return this.backend<T>(path, method, body); }
+
   getOverview(): Promise<AdminOverview> { return this.backend('/admin/overview'); }
   getUserDetail(uid: string): Promise<AdminUserDetail> { return this.backend(`/admin/users/${uid}`); }
   setUserMode(uid: string, live: boolean): Promise<{ live: boolean }> {

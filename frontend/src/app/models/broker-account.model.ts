@@ -18,6 +18,10 @@ export interface BrokerAccount {
   lastLoginError?: string | null;
   /** Kotak: the server IP Kotak saw at the last login — must be whitelisted on the Neo API dashboard. */
   kotakSeenIp?: string | null;
+  /** Public IP this account's broker calls leave from — the IP to whitelist at the broker. */
+  egressIp?: string | null;
+  /** True when that IP is the client's own (IP pool); false = the server's shared IP. */
+  egressIpDedicated?: boolean;
 }
 
 /** A single credential input the user must provide to connect a broker (BYOK). */
@@ -56,6 +60,8 @@ export interface BrokerMeta {
   helpText?: string;      // where to obtain the keys
   /** Ordered setup steps shown in the connect dialog (optional). */
   setupSteps?: string[];
+  /** Show the user's static IP (the one to whitelist at the broker) in the connect dialog. */
+  showStaticIp?: boolean;
   comingSoon?: boolean;
 }
 
@@ -85,6 +91,12 @@ export const BROKER_REGISTRY: BrokerMeta[] = [
     helpText:
       'Create an app at developer.upstox.com, set the Redirect and Postback URLs below, ' +
       'then copy the app\'s API Key and Secret here.',
+    setupSteps: [
+      'Create an app at developer.upstox.com and set the Redirect and Postback URLs below.',
+      'In the same app, set the static IP to your static IP shown below. SEBI rules reject API orders from any other IP.',
+      'Copy the app\'s API Key and Secret here.',
+    ],
+    showStaticIp: true,
     comingSoon: false,
   },
   {
@@ -114,6 +126,11 @@ export const BROKER_REGISTRY: BrokerMeta[] = [
     helpText:
       'Request XTS API activation from Jainam support for your client ID. They email you the ' +
       'Interactive and Market Data API key/secret pairs — enter them here.',
+    setupSteps: [
+      'Ask Jainam support to activate the XTS API for your client ID and to whitelist your static IP shown below.',
+      'Enter the Interactive (and optionally Market Data) API key/secret pairs they send you.',
+    ],
+    showStaticIp: true,
     comingSoon: false,
   },
   {
@@ -140,10 +157,11 @@ export const BROKER_REGISTRY: BrokerMeta[] = [
       'On the same API dashboard open "TOTP Registration", verify with mobile + OTP, and when the QR code ' +
         'appears ALSO copy the secret key text shown with it. Scan the QR in Google/Microsoft Authenticator and ' +
         'confirm the 6-digit code to finish registration.',
-      'API dashboard → your application → Add IP: whitelist the Tradzo server IP (ask the Tradzo admin) as the ' +
-        'primary IP. SEBI rules reject orders from any other IP.',
+      'API dashboard → your application → Add IP: whitelist your static IP shown below as the primary IP. ' +
+        'SEBI rules reject orders from any other IP.',
       'Enter the token, client code, mobile, MPIN and TOTP secret below.',
     ],
+    showStaticIp: true,
     comingSoon: false,
   },
   {

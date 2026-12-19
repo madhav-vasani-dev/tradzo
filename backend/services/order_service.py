@@ -59,6 +59,8 @@ import uuid
 
 import httpx
 
+from services import egress
+
 from config import settings
 
 log = logging.getLogger("tradzo.orders")
@@ -156,7 +158,7 @@ async def _real_place(access_token: str, payload: dict) -> dict:
         "Content-Type": "application/json",
         "Authorization": f"Bearer {access_token}",
     }
-    async with httpx.AsyncClient(timeout=20) as client:
+    async with egress.async_client(timeout=20) as client:
         resp = await client.post(PLACE_ORDER_URL, json=payload, headers=headers)
     body = resp.json() if resp.content else {}
     if resp.status_code not in (200, 201):
@@ -172,7 +174,7 @@ async def _real_modify(access_token: str, payload: dict) -> dict:
         "Content-Type": "application/json",
         "Authorization": f"Bearer {access_token}",
     }
-    async with httpx.AsyncClient(timeout=20) as client:
+    async with egress.async_client(timeout=20) as client:
         resp = await client.put(MODIFY_ORDER_URL, json=payload, headers=headers)
     body = resp.json() if resp.content else {}
     if resp.status_code not in (200, 201):
@@ -187,7 +189,7 @@ async def _real_cancel(access_token: str, order_id: str) -> dict:
         "accept": "application/json",
         "Authorization": f"Bearer {access_token}",
     }
-    async with httpx.AsyncClient(timeout=20) as client:
+    async with egress.async_client(timeout=20) as client:
         resp = await client.delete(
             CANCEL_ORDER_URL,
             params={"order_id": order_id},
@@ -209,7 +211,7 @@ async def get_order_details(access_token: str, order_id: str) -> dict:
         "Authorization": f"Bearer {access_token}",
     }
     url = f"{UPSTOX_BASE}/order/details"
-    async with httpx.AsyncClient(timeout=20) as client:
+    async with egress.async_client(timeout=20) as client:
         resp = await client.get(url, params={"order_id": order_id}, headers=headers)
     body = resp.json() if resp.content else {}
     if resp.status_code not in (200, 201):
@@ -1151,7 +1153,7 @@ async def get_net_position(access_token: str, instrument_key: str, broker: str,
             return None                                  # not listed / unfamiliar -> unknown
 
         headers = {"accept": "application/json", "Authorization": f"Bearer {access_token}"}
-        async with httpx.AsyncClient(timeout=20) as client:
+        async with egress.async_client(timeout=20) as client:
             resp = await client.get(f"{UPSTOX_BASE}/portfolio/short-term-positions", headers=headers)
         body = resp.json() if resp.content else {}
         if resp.status_code != 200:

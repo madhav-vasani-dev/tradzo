@@ -17,6 +17,10 @@ import { BACKEND_BASE_URL } from '../../../core/config';
 export class ConnectBrokerDialogComponent {
   @Input() visible = false;
   @Input() meta: BrokerMeta | null = null;
+  /** The user's static IP to whitelist at the broker (dedicated, or the server's shared IP). */
+  @Input() staticIp: string | null = null;
+  @Input() staticIpDedicated = false;
+  ipCopied = false;
   @Output() visibleChange = new EventEmitter<boolean>();
   /** Emitted after a synchronous (session) broker connects, so the parent reloads. */
   @Output() connected = new EventEmitter<void>();
@@ -52,6 +56,17 @@ export class ConnectBrokerDialogComponent {
       setTimeout(() => { if (this.copiedPath === path) this.copiedPath = null; }, 1800);
     } catch {
       // Clipboard blocked (e.g. non-HTTPS/older browser) — user can select manually.
+    }
+  }
+
+  async copyIp() {
+    if (!this.staticIp) return;
+    try {
+      await navigator.clipboard.writeText(this.staticIp);
+      this.ipCopied = true;
+      setTimeout(() => (this.ipCopied = false), 1800);
+    } catch {
+      // Clipboard blocked — the IP is shown for manual copy.
     }
   }
 
