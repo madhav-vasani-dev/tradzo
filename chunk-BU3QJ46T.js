@@ -1,0 +1,1 @@
+import{b as n}from"./chunk-W76ZYJQY.js";function u(r){return r.stockAmounts?Object.entries(r.stockAmounts).filter(([,t])=>Number(t)>0).map(([t,e])=>[t,n(Number(e),"INR")]):r.stockMultipliers?Object.entries(r.stockMultipliers).filter(([,t])=>Number(t)>0).map(([t,e])=>[t,`${e}x`]):null}export{u as a};
