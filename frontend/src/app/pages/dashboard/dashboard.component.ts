@@ -1,4 +1,5 @@
 import { Component, OnInit, OnDestroy, inject } from '@angular/core';
+import { perStockSizing } from '../../core/stock-sizing';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
@@ -198,10 +199,16 @@ export class DashboardComponent implements OnInit, OnDestroy {
     return formatMoney(value, currency);
   }
 
-  /** "DATAPATTNS 1x · BSE 2x" for per-stock deployments (stocks set to 0 are left out). */
+  /** "DATAPATTNS ₹12,000 · BSE ₹8,000" (or "BSE 2x" for older deployments); stocks set to 0 are left out. */
   stockMultiplesLabel(dep: UserStrategy): string {
-    const parts = Object.entries(dep.stockMultipliers ?? {}).filter(([, m]) => m > 0).map(([s, m]) => `${s} ${m}x`);
-    return parts.join(' · ') || '—';
+    return (perStockSizing(dep) ?? []).map(([s, v]) => `${s} ${v}`).join(' · ') || '—';
+  }
+
+  /** How an equity position was sized: "₹12,000", "2x" (older) or "1 Lot". */
+  posSizeLabel(pos: any): string {
+    if (pos?.stockAmount) return formatMoney(pos.stockAmount, 'INR');
+    if (pos?.stockMultiple) return pos.stockMultiple + 'x';
+    return (pos?.lots ?? 1) + ' Lot';
   }
 
   /** A position price, preferring the INR-equivalent field when present (prices need decimals). */

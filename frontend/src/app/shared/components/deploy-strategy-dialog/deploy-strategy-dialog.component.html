@@ -32,7 +32,7 @@
         </div>
         <div class="step-label">
           @if (step === 1) { Select Broker }
-          @if (step === 2) { {{ perStock ? 'Set Per-Stock Multiple' : 'Set Multiplier' }} }
+          @if (step === 2) { {{ perStock ? 'Set Per-Stock Amount' : 'Set Multiplier' }} }
           @if (step === 3) { Confirm }
         </div>
       </div>
@@ -105,53 +105,55 @@
     }
 
 
-    <!-- Step 2 (per-stock strategies): a multiple for each stock -->
+    <!-- Step 2 (per-stock strategies): a cash amount for each stock -->
     @if (currentStep === 2 && perStock) {
       <div class="step-panel animate-fade-in">
         <p class="step-description">
-          Choose a multiple for each stock. 1x = {{ formatMoney(capitalPerStock) }} cash
-          × {{ leverage }}x MIS = {{ formatMoney(capitalPerStock * leverage) }} buying power. Set 0 to skip a stock.
+          Enter the cash (MIS margin) for each stock. It is traded at {{ leverage }}x, so ₹10,000 buys
+          about ₹{{ (10000 * leverage) | number }} of shares. The minimum is the previous day's close ÷ {{ leverage }}
+          (one share). Enter 0 to skip a stock.
         </p>
 
         <div class="stock-mult-list">
           @for (st of strategy.stocks; track st.symbol) {
-            <div class="stock-mult-row" [class.off]="!stockMultipliers[st.symbol]">
+            <div class="stock-mult-row" [class.off]="!stockAmounts[st.symbol]" [class.invalid]="belowMin(st.symbol) || noShares(st.symbol)">
               <div class="stock-info">
                 <div class="stock-symbol">{{ st.symbol }}</div>
                 <div class="stock-meta">
-                  @if (stockMultipliers[st.symbol]) {
-                    {{ formatMoney(capitalPerStock * (stockMultipliers[st.symbol] || 0)) }} cash
+                  @if (minAmount(st.symbol); as min) {
+                    Min {{ formatMoney(min) }} (close {{ formatMoney(minAmounts[st.symbol].prevClose) }} ÷ {{ leverage }})
+                  } @else if (loadingBasis) {
+                    Min loading…
+                  }
+                  @if (stockAmounts[st.symbol]) {
                     @if (stockQty(st.symbol) !== null) {
                       · {{ stockQty(st.symbol) }} shares this month
-                    } @else if (loadingBasis) {
-                      · sizing…
                     }
                   } @else {
-                    Not traded
+                    · Not traded
                   }
                 </div>
+                @if (belowMin(st.symbol)) {
+                  <div class="stock-error">At least {{ formatMoney(minAmount(st.symbol) || 0) }}, or 0 to skip.</div>
+                } @else if (noShares(st.symbol)) {
+                  <div class="stock-error">Buys no shares at this month's price ({{ formatMoney(monthBasis[st.symbol].open) }}): at least {{ formatMoney(monthMin(st.symbol)) }}.</div>
+                }
               </div>
               <div class="stock-controls">
-                <div class="multiplier-chips">
-                  @for (opt of STOCK_MULTIPLIER_OPTIONS; track opt) {
-                    <button
-                      type="button"
-                      class="multiplier-chip small"
-                      [class.active]="stockMultipliers[st.symbol] === opt"
-                      (click)="setStockMultiplier(st.symbol, opt)"
-                    >{{ opt === 0 ? 'Off' : opt + 'x' }}</button>
-                  }
+                <div class="stock-amount-field">
+                  <span class="stock-amount-prefix">₹</span>
+                  <input
+                    type="number"
+                    class="stock-mult-input stock-amount-input"
+                    [ngModel]="stockAmounts[st.symbol]"
+                    (ngModelChange)="setStockAmount(st.symbol, $event)"
+                    min="0"
+                    [max]="MAX_STOCK_AMOUNT"
+                    step="500"
+                    inputmode="numeric"
+                    [attr.aria-label]="st.symbol + ' amount in rupees'"
+                  />
                 </div>
-                <input
-                  type="number"
-                  class="stock-mult-input"
-                  [ngModel]="stockMultipliers[st.symbol]"
-                  (ngModelChange)="setStockMultiplier(st.symbol, $event)"
-                  min="0"
-                  [max]="MAX_STOCK_MULTIPLIER"
-                  step="1"
-                  [attr.aria-label]="st.symbol + ' multiple'"
-                />
               </div>
             </div>
           }
@@ -168,7 +170,6 @@
       </div>
     }
 
-    <!-- Step 2: Set Multiplier -->
     @if (currentStep === 2 && !perStock) {
       <div class="step-panel animate-fade-in">
         <p class="step-description">
@@ -254,8 +255,8 @@
               <div class="confirm-row">
                 <span class="confirm-label">{{ st.symbol }}</span>
                 <span class="confirm-value">
-                  @if (stockMultipliers[st.symbol]) {
-                    {{ stockMultipliers[st.symbol] }}x
+                  @if (stockAmounts[st.symbol]) {
+                    {{ formatMoney(stockAmounts[st.symbol]) }}
                     @if (stockQty(st.symbol) !== null) { ({{ stockQty(st.symbol) }} shares) }
                   } @else {
                     Off

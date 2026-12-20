@@ -100,7 +100,7 @@
 
                 <div class="row-metrics">
                   <div class="metric">
-                    @if (dep.stockMultipliers) {
+                    @if (dep.stockAmounts || dep.stockMultipliers) {
                       <span class="metric-label">Per stock</span>
                       <span class="metric-value">{{ stockMultiplesLabel(dep) }}</span>
                     } @else {
@@ -173,7 +173,7 @@
                   </div>
                   <div class="pos-detail-col">
                     <span class="label">Quantity</span>
-                    <span class="value">{{ pos.quantity }} ({{ pos.side ? (pos.side === 'BUY' ? 'LONG' : 'SHORT') + ' · ' + (pos.stockMultiple ? pos.stockMultiple + 'x' : pos.lots + ' Lot') : pos.lots + ' Lot' }})</span>
+                    <span class="value">{{ pos.quantity }} ({{ pos.side ? (pos.side === 'BUY' ? 'LONG' : 'SHORT') + ' · ' + posSizeLabel(pos) : pos.lots + ' Lot' }})</span>
                   </div>
                 </div>
 

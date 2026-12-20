@@ -103,6 +103,13 @@ export interface StrategyStock {
   name?: string;
 }
 
+/** The least cash a stock can be deployed with, from GET /execution/vwap/min-amounts. */
+export interface StockMinAmount {
+  prevDay: string;    // 'YYYY-MM-DD' — last completed trading day
+  prevClose: number;  // that day's close
+  minAmount: number;  // ceil(prevClose / leverage): one share at 5x MIS
+}
+
 /** This month's sizing basis for a per-stock strategy, from GET /execution/vwap/month-basis. */
 export interface StockMonthBasis {
   firstDay: string;   // 'YYYY-MM-DD' — first trading day of the month
@@ -157,8 +164,10 @@ export interface UserStrategy {
   stoppedAt?: any | null;
   /** Settlement/display currency for this deployment. Falls back to 'INR' when absent. */
   currency?: string;
-  /** Per-stock multiples for per-stock strategies, e.g. { BSE: 2, GMDCLTD: 0 }. */
+  /** Per-stock multiples for per-stock strategies, e.g. { BSE: 2, GMDCLTD: 0 } (deployments before 20 Dec 2026). */
   stockMultipliers?: Record<string, number>;
+  /** Per-stock cash (₹ MIS margin), e.g. { BSE: 12000, GMDCLTD: 0 }; 0 = not traded. Wins over stockMultipliers. */
+  stockAmounts?: Record<string, number>;
 }
 
 /** A single open/closed leg: an option leg, or an equity position (VWAP Intraday). */
@@ -178,8 +187,10 @@ export interface Position {
   expiry: string | null;
   /** Equity positions: 'BUY' = long, 'SELL' = short. Option legs (absent) are short. */
   side?: 'BUY' | 'SELL';
-  /** Equity positions: the per-stock multiple the quantity was sized with. */
+  /** Equity positions: the per-stock multiple the quantity was sized with (older positions). */
   stockMultiple?: number;
+  /** Equity positions: the per-stock cash (₹) the quantity was sized with. */
+  stockAmount?: number;
   quantity: number;
   lots: number;
   entryPrice: number;

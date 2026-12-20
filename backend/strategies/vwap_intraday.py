@@ -61,6 +61,7 @@ CASH_PER_STOCK = 5_000          # ₹ cash per stock at 1x
 LEVERAGE = 5                    # MIS
 BUYING_POWER_PER_STOCK = CASH_PER_STOCK * LEVERAGE   # ₹25,000 at 1x
 MAX_STOCK_MULTIPLIER = 50
+MAX_STOCK_AMOUNT = 10_000_000   # ₹1 crore cash per stock: a guard against typos
 
 CANDLE_MINUTES = 15
 SESSION_START = time(9, 15)
@@ -91,6 +92,40 @@ def stock_multipliers(deployment: dict) -> dict[str, int]:
     return {sym: max(0, min(MAX_STOCK_MULTIPLIER, m)) for sym, m in vals.items()}
 
 
+def stock_amounts(deployment: dict) -> dict[str, float]:
+    """Per-stock cash (₹ of MIS margin) from a userStrategies doc. 0 = don't trade that stock.
+
+    Deployments from 20 Dec 2026 store `stockAmounts` ({SYMBOL: ₹}); a stock missing from it is NOT
+    traded. Older ones store multiples, which are read as ₹5,000 × multiple.
+    """
+    raw = deployment.get("stockAmounts")
+    if isinstance(raw, dict):
+        return {sym: max(0.0, min(float(MAX_STOCK_AMOUNT), _as_float(raw.get(sym), 0.0))) for sym in SYMBOLS}
+    return {sym: float(CASH_PER_STOCK * m) for sym, m in stock_multipliers(deployment).items()}
+
+
+def min_stock_amount(prev_close: float) -> int:
+    """Smallest cash that buys one share at MIS leverage: previous close ÷ 5, rounded up to the rupee."""
+    if not prev_close or prev_close <= 0:
+        return 0
+    return int(math.ceil(round(float(prev_close) / LEVERAGE, 6)))
+
+
+def amount_quantity(first_day_open: float, amount: float) -> int:
+    """floor(cash × 5 / first trading day's 09:15 open): the month's fixed quantity. 0 if it can't be sized."""
+    if not first_day_open or first_day_open <= 0 or not amount or amount <= 0:
+        return 0
+    return int(math.floor(round(float(amount) * LEVERAGE / float(first_day_open), 9)))
+
+
+def _as_float(value, default: float) -> float:
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return default
+    return v if math.isfinite(v) else default
+
+
 def _as_int(value, default: int) -> int:
     try:
         return int(float(value))
@@ -108,6 +143,11 @@ def monthly_quantity(first_day_open: float, multiple: int = 1) -> int:
 def deployed_capital(multiples: dict[str, int]) -> float:
     """Cash the deployment ties up: ₹5,000 × Σ multiples."""
     return float(CASH_PER_STOCK * sum(max(0, int(m)) for m in multiples.values()))
+
+
+def deployed_amount(amounts: dict[str, float]) -> float:
+    """Cash the deployment ties up: the sum of its per-stock amounts."""
+    return float(round(sum(max(0.0, float(a)) for a in amounts.values()), 2))
 
 
 # ── Candles & VWAP ────────────────────────────────────────────────────────────

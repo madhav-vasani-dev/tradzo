@@ -290,6 +290,23 @@ def test_settings_validation(env):
     assert any(l["type"] == "deployment_action" for l in env.logs)
 
 
+def test_settings_stock_amounts(env, monkeypatch):
+    from strategies import vwap_intraday as vw
+    from services import vwap_market_data
+    a, b = vw.SYMBOLS[0], vw.SYMBOLS[1]
+    monkeypatch.setattr(vwap_market_data, "cached_min_amounts", lambda today=None: {a: {"minAmount": 500}})
+    with pytest.raises(da.ActionError):
+        run("d1", "update_settings", body={"stockAmounts": {a: 499}})        # below previous close ÷ 5
+    with pytest.raises(da.ActionError):
+        run("d1", "update_settings", body={"stockAmounts": {a: 0, b: 0}})    # nothing would trade
+    with pytest.raises(da.ActionError):
+        run("d1", "update_settings", body={"stockAmounts": {"NOTASTOCK": 1000}})
+    with pytest.raises(da.ActionError):
+        run("d1", "update_settings", body={"stockAmounts": {a: vw.MAX_STOCK_AMOUNT + 1}})
+    run("d1", "update_settings", body={"stockAmounts": {a: 12000, b: 0}})
+    assert dep(env)["stockAmounts"] == {a: 12000, b: 0} and dep(env)["deployedAmount"] == 12000
+
+
 def test_cannot_switch_account_with_positions_open(env):
     env.db.data["brokerAccounts"]["a4"] = {"userId": "u1", "broker": "kotak", "isConnected": True}
     env.positions["d1"] = [{"id": "p1", "status": "open"}]

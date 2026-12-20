@@ -48,6 +48,46 @@ def test_stock_multipliers():
         {"DATAPATTNS": 0, "GODFRYPHLP": 0, "GMDCLTD": 0, "BSE": 1, "IRCON": 0}
     assert vw.stock_multipliers({"multiplier": 2}) == {s: 2 for s in vw.SYMBOLS}
     assert vw.stock_multipliers({"stockMultipliers": {"BSE": -4, "GMDCLTD": 999}})["BSE"] == 0
+
+
+def test_stock_amounts_and_sizing():
+    a = vw.stock_amounts({"stockAmounts": {"DATAPATTNS": 12000, "BSE": "8000.5", "GMDCLTD": -5, "IRCON": 1e12}})
+    assert a["DATAPATTNS"] == 12000 and a["BSE"] == 8000.5 and a["GMDCLTD"] == 0
+    assert a["IRCON"] == vw.MAX_STOCK_AMOUNT and a["GODFRYPHLP"] == 0          # missing → not traded
+    # deployments made before amounts: ₹5,000 × multiple
+    assert vw.stock_amounts({"stockMultipliers": {"BSE": 2}})["BSE"] == 10000
+    assert vw.stock_amounts({"stockMultipliers": {"BSE": 2}})["IRCON"] == 0
+    assert vw.stock_amounts({"multiplier": 3})["GMDCLTD"] == 15000
+    assert vw.stock_amounts({"stockAmounts": {"BSE": 10000}, "stockMultipliers": {"BSE": 5}})["BSE"] == 10000
+    # minimum = previous close ÷ 5, rounded up to the rupee (one share at 5x)
+    assert vw.min_stock_amount(2437.85) == 488 and vw.min_stock_amount(110.59) == 23
+    assert vw.min_stock_amount(500) == 100 and vw.min_stock_amount(0) == 0
+    assert vw.amount_quantity(2500, 10000) == 20 and vw.amount_quantity(2500, 499) == 0
+    assert vw.amount_quantity(0, 10000) == 0 and vw.amount_quantity(2500, 0) == 0
+    assert vw.amount_quantity(2500, 10000) == vw.monthly_quantity(2500, 2)      # same as 2x used to be
+    assert vw.deployed_amount({"BSE": 10000, "IRCON": 2500.5, "GMDCLTD": -1}) == 12500.5
+
+
+def test_min_amounts_use_the_last_close_before_today(monkeypatch):
+    import asyncio
+    from datetime import date
+    calls = []
+
+    async def fake_get_json(client, url, token, params=None):
+        calls.append(url)
+        # Upstox daily candles: [timestamp, open, high, low, close, volume, oi], newest first
+        return {"data": {"candles": [["2026-12-21T00:00:00+05:30", 1, 1, 1, 999.0, 1, 0],   # today: ignored
+                                     ["2026-12-18T00:00:00+05:30", 1, 1, 1, 2437.85, 1, 0],
+                                     ["2026-12-17T00:00:00+05:30", 1, 1, 1, 2400.0, 1, 0]]}}
+    monkeypatch.setattr(md, "_get_json", fake_get_json)
+    monkeypatch.setattr(md, "_token", lambda: "")
+    md._prev_cache.update(day=None, stocks={})
+    out = asyncio.run(md.min_amounts(date(2026, 12, 21)))
+    assert out["BSE"] == {"prevDay": "2026-12-18", "prevClose": 2437.85, "minAmount": 488}
+    assert set(out) == set(vw.SYMBOLS) and "/days/1/2026-12-20/2026-12-06" in calls[0]
+    assert md.cached_min_amounts(date(2026, 12, 21))["BSE"]["minAmount"] == 488
+    assert md.cached_min_amounts(date(2026, 12, 22)) == {}                    # a new day starts empty
+    md._prev_cache.update(day=None, stocks={})
     assert vw.deployed_capital({"A": 2, "B": 0, "C": 1}) == 15000.0
 
 
@@ -353,6 +393,33 @@ def test_paper_short_vwap_stop_waits_for_two_post_entry_candles(monkeypatch, no_
     p = store.pos[p["id"]]
     assert p["status"] == "squared_off" and p["exitReason"] == "vwap_sl" and p["exitPrice"] == 2531
     assert p["pnl"] == pytest.approx((2495 - 2531) * 20)
+
+
+def test_entry_is_sized_from_the_stock_amount(monkeypatch, no_sleep):
+    store = Store()
+    dep = {"id": "dep9", "userId": "u9", "strategyId": vw.STRATEGY_ID, "strategyCode": vw.STRATEGY_CODE,
+           "status": "ready", "brokerName": "upstox", "stockAmounts": {"BSE": 7500, "GMDCLTD": 0}}
+    store.install(monkeypatch, [dep], {"u9": {"paperTrading": True}})
+    mkt = Market()
+    mkt.add("BSE", (9, 15), [(2520, 2521, 2519, 2520, 9000)] + _flat(2500, 14))
+    mkt.add("BSE", (9, 30), _flat(2495, 15))
+    monkeypatch.setattr(vx.md, "snapshots", mkt.snapshots)
+    _checkpoint(9, 44)
+    p = next(iter(store.pos.values()))
+    assert p["quantity"] == 15 and p["stockAmount"] == 7500                    # floor(7,500 × 5 / 2,500)
+
+
+def test_amount_too_small_for_one_share_is_skipped(monkeypatch, no_sleep):
+    store = Store()
+    dep = {"id": "dep10", "userId": "u10", "strategyId": vw.STRATEGY_ID, "strategyCode": vw.STRATEGY_CODE,
+           "status": "ready", "brokerName": "upstox", "stockAmounts": {"BSE": 400}}
+    store.install(monkeypatch, [dep], {"u10": {"paperTrading": True}})
+    mkt = Market()
+    mkt.add("BSE", (9, 15), [(2520, 2521, 2519, 2520, 9000)] + _flat(2500, 14))
+    mkt.add("BSE", (9, 30), _flat(2495, 15))
+    monkeypatch.setattr(vx.md, "snapshots", mkt.snapshots)
+    _checkpoint(9, 44)
+    assert not store.pos                                                       # ₹400 × 5 < one share
 
 
 def test_no_entries_after_1444_and_square_off_at_145959(monkeypatch, no_sleep):

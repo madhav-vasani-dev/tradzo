@@ -356,7 +356,7 @@ async def _verify_unclear_entry(item: dict, key: str, side: str, qty: int) -> tu
     return ("flat", 0, 0.0) if all_flat else ("unknown", 0, 0.0)
 
 
-async def _enter(item: dict, sym: str, sig: dict, qty: int, multiple: int, instr: dict,
+async def _enter(item: dict, sym: str, sig: dict, qty: int, amount: float, instr: dict,
                  checkpoint: datetime, today: str, retry: bool = False) -> str:
     """Reserve, place and record one entry. Returns "placed" | "skipped" | "failed"."""
     dep = item["dep"]
@@ -371,7 +371,7 @@ async def _enter(item: dict, sym: str, sig: dict, qty: int, multiple: int, instr
         "userStrategyId": dep["id"], "brokerAccountId": dep.get("brokerAccountId"), "broker": broker,
         "symbol": sym, "side": side, "optionType": None, "strike": None, "expiry": None,
         "exchange": EXCHANGE, "product": "MIS", "marketDataKey": md.upstox_key(sym),
-        "lots": multiple, "stockMultiple": multiple, "pnlMultiplier": 1.0, "isPaper": paper,
+        "lots": 1, "stockAmount": round(float(amount), 2), "pnlMultiplier": 1.0, "isPaper": paper,
         "entryCandleStart": cur.start, "entryMinute": checkpoint, "signal": {
             "prevCandle": prev.start.strftime("%H:%M"), "prevClose": round(prev.close, 4),
             "prevVwap": round(prev.vwap, 4), "candle": cur.start.strftime("%H:%M"),
@@ -433,7 +433,7 @@ async def _enter(item: dict, sym: str, sig: dict, qty: int, multiple: int, instr
     label = "LONG" if side == vw.BUY else "SHORT"
     _activity("order_placed",
               f"[{'PAPER ' if paper else ''}VWAP ENTRY] {sym} {label} | {side} {filled}@₹{price:.2f} "
-              f"({multiple}x) | {prev.start:%H:%M} close {prev.close:.2f} vs VWAP {prev.vwap:.2f}, "
+              f"(₹{amount:,.0f} cash) | {prev.start:%H:%M} close {prev.close:.2f} vs VWAP {prev.vwap:.2f}, "
               f"{cur.start:%H:%M} close {cur.close:.2f} vs VWAP {cur.vwap:.2f}",
               rec, "success", symbol=sym, side=side, quantity=filled, entryPrice=price,
               requestedQty=qty, entryOrderId=order_id)
@@ -626,21 +626,23 @@ async def run_checkpoint(now: datetime | None = None) -> dict:
         for sym, sig in signals.items():
             open_px = float((basis.get(sym) or {}).get("open") or 0)
             for item in staged:
-                mult = vw.stock_multipliers(item["dep"]).get(sym, 0)
+                amount = vw.stock_amounts(item["dep"]).get(sym, 0.0)
                 keys = _trade_keys(item["user_id"], item["dep"].get("brokerAccountId"), item["dep"]["id"],
                                    sym, item["paper"])
-                if mult <= 0 or keys & taken:
+                if amount <= 0 or keys & taken:
                     continue
-                qty = vw.monthly_quantity(open_px, mult)
+                qty = vw.amount_quantity(open_px, amount)
                 if qty < 1:
-                    _activity("order_failed", f"VWAP {sym} {sig['side']} signal skipped — this month's quantity "
-                              f"is unknown (first-day 09:15 open unavailable).",
+                    why = ("this month's quantity is unknown (first-day 09:15 open unavailable)" if open_px <= 0 else
+                           f"₹{amount:,.0f} buys no shares at this month's price (₹{open_px:,.2f} needs at least "
+                           f"₹{vw.min_stock_amount(open_px):,} at {vw.LEVERAGE}x)")
+                    _activity("order_failed", f"VWAP {sym} {sig['side']} signal skipped — {why}.",
                               {"userId": item["user_id"], "strategyId": item["dep"].get("strategyId"),
                                "isPaper": item["paper"]}, "error")
                     continue
                 taken |= keys
                 retry = any(fails.get(k) for k in keys)
-                tasks.append(_enter(item, sym, sig, qty, mult, instr, minute, today, retry=retry))
+                tasks.append(_enter(item, sym, sig, qty, amount, instr, minute, today, retry=retry))
                 labels.append(("entry", sym, sig["side"], item["dep"]))
 
     results = await asyncio.gather(*tasks, return_exceptions=True) if tasks else []
@@ -786,16 +788,16 @@ async def pre_open_check() -> dict:
         paper = (users.get(user_id, {}) or {}).get("paperTrading", True)
         broker = dep.get("brokerName", "upstox")
         account = accounts.get(dep.get("brokerAccountId", ""))
-        mults = vw.stock_multipliers(dep)
-        sizing = ", ".join(f"{s} {vw.monthly_quantity(float((basis.get(s) or {}).get('open') or 0), m)} sh ({m}x)"
-                           for s, m in mults.items() if m > 0) or "no stocks selected"
+        amounts = vw.stock_amounts(dep)
+        sizing = ", ".join(f"{s} {vw.amount_quantity(float((basis.get(s) or {}).get('open') or 0), a)} sh (₹{a:,.0f})"
+                           for s, a in amounts.items() if a > 0) or "no stocks selected"
         problems = []
         if not paper and broker not in SUPPORTED_BROKERS:
             problems.append(f"broker '{broker}' is not supported")
         elif not paper and not ex._is_token_valid(account):
             problems.append(f"{broker.title()} account is not connected / login failed")
         if not paper and broker in ("kotak", "jainam"):
-            missing = [s for s, m in mults.items() if m > 0 and s not in instr]
+            missing = [s for s, a in amounts.items() if a > 0 and s not in instr]
             if missing:
                 problems.append(f"NSE token unknown for {', '.join(missing)}")
         if problems:

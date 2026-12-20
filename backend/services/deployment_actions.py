@@ -300,6 +300,32 @@ def _validate_settings(dep: dict, body: dict) -> dict:
                 raise ActionError(f"{sym}: multiple must be 0–{vw.MAX_STOCK_MULTIPLIER}.", 400)
             clean[sym] = v
         upd["stockMultipliers"] = clean
+    if "stockAmounts" in body and body["stockAmounts"] is not None:
+        if dep.get("strategyCode") != vw.STRATEGY_CODE:
+            raise ActionError("Per-stock amounts only apply to VWAP Intraday.", 400)
+        raw = body["stockAmounts"]
+        if not isinstance(raw, dict):
+            raise ActionError("stockAmounts must be an object.", 400)
+        from services import vwap_market_data
+        mins = vwap_market_data.cached_min_amounts()
+        clean_amt = {}
+        for sym, val in raw.items():
+            if sym not in vw.SYMBOLS:
+                raise ActionError(f"Unknown stock {sym}.", 400)
+            try:
+                a = round(float(val), 2)
+            except (TypeError, ValueError):
+                raise ActionError(f"{sym}: amount must be a number.", 400)
+            if not 0 <= a <= vw.MAX_STOCK_AMOUNT:
+                raise ActionError(f"{sym}: amount must be between ₹0 and ₹{vw.MAX_STOCK_AMOUNT:,}.", 400)
+            least = int((mins.get(sym) or {}).get("minAmount") or 0)
+            if 0 < a < least:
+                raise ActionError(f"{sym}: at least ₹{least:,} (previous close ÷ {vw.LEVERAGE}), or 0 to skip it.", 400)
+            clean_amt[sym] = a
+        if not any(a > 0 for a in clean_amt.values()):
+            raise ActionError("Put an amount on at least one stock.", 400)
+        upd["stockAmounts"] = clean_amt
+        upd["deployedAmount"] = vw.deployed_amount(clean_amt)
     if body.get("deployedAmount") is not None:
         try:
             amt = float(body["deployedAmount"])

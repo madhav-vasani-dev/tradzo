@@ -728,3 +728,26 @@
   }
 }
 
+// Per-stock amount (₹) fields
+.stock-amount-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+.stock-amount-prefix {
+  color: $text-secondary;
+  font-weight: 600;
+}
+.stock-mult-input.stock-amount-input {
+  width: 7.5rem;
+  text-align: right;
+  padding-right: 0.5rem;
+}
+.stock-error {
+  margin-top: 0.25rem;
+  font-size: 0.75rem;
+  color: #f87171;
+}
+.stock-mult-row.invalid {
+  border-color: rgba(248, 113, 113, 0.55);
+}

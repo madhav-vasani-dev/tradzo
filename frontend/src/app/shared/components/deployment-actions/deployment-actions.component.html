@@ -79,12 +79,12 @@
       <div class="da-stock-grid">
         @for (st of settingsStrategy?.stocks ?? []; track st.symbol) {
           <label class="da-field">
-            <span>{{ st.symbol }} multiple</span>
-            <input type="number" min="0" max="50" step="1" [(ngModel)]="settingsStocks[st.symbol]">
+            <span>{{ st.symbol }} amount (₹)@if (settingsMins[st.symbol]; as m) { · min ₹{{ m.minAmount | number }}}</span>
+            <input type="number" min="0" step="500" inputmode="numeric" [(ngModel)]="settingsStocks[st.symbol]">
           </label>
         }
       </div>
-      <p class="da-hint">0 = don't trade that stock.</p>
+      <p class="da-hint">Cash (MIS margin) per stock, traded at 5x. Minimum = previous day's close ÷ 5. 0 = don't trade that stock.</p>
     } @else {
       <label class="da-field">
         <span>Lot multiplier</span>

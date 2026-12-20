@@ -10,6 +10,7 @@ import { StrategyCardComponent } from '../../shared/components/strategy-card/str
 import { DeployStrategyDialogComponent, DeployConfig } from '../../shared/components/deploy-strategy-dialog/deploy-strategy-dialog.component';
 import { Strategy, StrategyCategory, RiskLevel, UserStrategy } from '../../models/strategy.model';
 import { StrategyService } from '../../core/services/strategy.service';
+import { formatMoney } from '../../core/format';
 
 type FilterCategory = StrategyCategory | 'All';
 type FilterRisk = RiskLevel | 'All';
@@ -128,8 +129,8 @@ export class StrategiesComponent implements OnInit, OnDestroy {
     this.showDeployDialog = true;
   }
 
-  private describeStockMultiples(m: Record<string, number>): string {
-    return Object.entries(m).filter(([, v]) => v > 0).map(([s, v]) => `${s} ${v}x`).join(', ');
+  private describeStockAmounts(m: Record<string, number>): string {
+    return Object.entries(m).filter(([, v]) => v > 0).map(([s, v]) => `${s} ${formatMoney(v, 'INR')}`).join(', ');
   }
 
   async onDeployed(config: DeployConfig) {
@@ -157,14 +158,14 @@ export class StrategiesComponent implements OnInit, OnDestroy {
         config.brokerName,
         config.deployedAmount,
         config.multiplier,
-        config.stockMultipliers
+        config.stockAmounts
       );
 
       this.messageService.add({
         severity: 'success',
         summary: 'Strategy Deployed!',
-        detail: config.stockMultipliers
-          ? `${config.strategy.name} deployed successfully with per-stock multiples: ${this.describeStockMultiples(config.stockMultipliers)}.`
+        detail: config.stockAmounts
+          ? `${config.strategy.name} deployed successfully with per-stock amounts: ${this.describeStockAmounts(config.stockAmounts)}.`
           : `${config.strategy.name} deployed successfully. Code: ${config.strategyCode}, Multiplier: ${config.multiplier}x.`,
         life: 6000
       });

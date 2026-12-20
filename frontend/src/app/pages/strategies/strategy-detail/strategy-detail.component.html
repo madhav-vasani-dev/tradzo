@@ -110,8 +110,8 @@
         </div>
         @if (strategy.perStockMultiplier) {
           <div class="sec-metric">
-            <div class="sec-label">1x per stock</div>
-            <div class="sec-value">{{ formatMoney(strategy.capitalPerStock || 0) }} × {{ strategy.leverage || 1 }}x MIS</div>
+            <div class="sec-label">Amount per stock</div>
+            <div class="sec-value">Your choice × {{ strategy.leverage || 1 }}x MIS (min: previous close ÷ {{ strategy.leverage || 1 }})</div>
           </div>
           <div class="sec-metric">
             <div class="sec-label">Stocks</div>

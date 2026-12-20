@@ -4,7 +4,7 @@ import { FormsModule } from '@angular/forms';
 import { DialogModule } from 'primeng/dialog';
 import { Auth } from '@angular/fire/auth';
 import { Subscription } from 'rxjs';
-import { Strategy, StockMonthBasis } from '../../../models/strategy.model';
+import { Strategy, StockMonthBasis, StockMinAmount } from '../../../models/strategy.model';
 import { BrokerAccount, BrokerName } from '../../../models/broker-account.model';
 import { BrokerService } from '../../../core/services/broker.service';
 import { StrategyService } from '../../../core/services/strategy.service';
@@ -18,8 +18,8 @@ export interface DeployConfig {
   multiplier: number;
   deployedAmount: number;
   strategyCode: string;
-  /** Per-stock strategies only: { SYMBOL: multiple }, 0 = don't trade that stock. */
-  stockMultipliers?: Record<string, number>;
+  /** Per-stock strategies only: { SYMBOL: ₹ cash }, 0 = don't trade that stock. */
+  stockAmounts?: Record<string, number>;
 }
 
 @Component({
@@ -50,11 +50,13 @@ export class DeployStrategyDialogComponent implements OnInit, OnDestroy, OnChang
 
   readonly MULTIPLIER_OPTIONS = [1, 2, 3, 5, 10];
 
-  // ── Per-stock strategies (VWAP Intraday) ──
-  readonly STOCK_MULTIPLIER_OPTIONS = [0, 1, 2, 3, 5];
-  readonly MAX_STOCK_MULTIPLIER = 50;
-  stockMultipliers: Record<string, number> = {};
+  // ── Per-stock strategies (VWAP Intraday): a cash amount per stock ──
+  readonly MAX_STOCK_AMOUNT = 10_000_000;
+  /** Starting amount per stock (raised to the stock's minimum when that is higher). */
+  readonly DEFAULT_STOCK_AMOUNT = 5_000;
+  stockAmounts: Record<string, number> = {};
   monthBasis: Record<string, StockMonthBasis> = {};
+  minAmounts: Record<string, StockMinAmount> = {};
   loadingBasis = false;
 
   private sub?: Subscription;
@@ -98,16 +100,28 @@ export class DeployStrategyDialogComponent implements OnInit, OnDestroy, OnChang
     this.selectedBroker = null;
     this.multiplier = 1;
     this.isDeploying = false;
-    this.stockMultipliers = {};
-    for (const st of this.strategy?.stocks ?? []) this.stockMultipliers[st.symbol] = 1;
+    this.stockAmounts = {};
+    for (const st of this.strategy?.stocks ?? []) {
+      this.stockAmounts[st.symbol] = Math.max(this.DEFAULT_STOCK_AMOUNT, this.minAmount(st.symbol) ?? 0);
+    }
   }
 
-  /** Per-stock strategies: this month's first-day opens, to preview each stock's quantity. */
+  /** Per-stock strategies: this month's first-day opens (to preview quantities) and each stock's
+   *  minimum amount (previous close ÷ leverage). */
   private async loadMonthBasis() {
     this.monthBasis = {};
+    this.minAmounts = {};
     if (!this.perStock) return;
     this.loadingBasis = true;
-    this.monthBasis = await this.strategyService.getVwapMonthBasis();
+    const [basis, mins] = await Promise.all([this.strategyService.getVwapMonthBasis(), this.strategyService.getVwapMinAmounts()]);
+    this.monthBasis = basis;
+    this.minAmounts = mins;
+    // Lift the starting amounts that are now known to be below a stock's minimum.
+    for (const st of this.strategy?.stocks ?? []) {
+      const min = this.minAmount(st.symbol);
+      const cur = this.stockAmounts[st.symbol] || 0;
+      if (min && cur > 0 && cur < min) this.stockAmounts[st.symbol] = min;
+    }
     this.loadingBasis = false;
   }
 
@@ -123,25 +137,54 @@ export class DeployStrategyDialogComponent implements OnInit, OnDestroy, OnChang
     return this.strategy?.leverage || 1;
   }
 
-  get totalStockMultiple(): number {
-    return Object.values(this.stockMultipliers).reduce((a, m) => a + (m || 0), 0);
+  get totalStockAmount(): number {
+    return Object.values(this.stockAmounts).reduce((a, v) => a + (v || 0), 0);
   }
 
   get selectedStockCount(): number {
-    return Object.values(this.stockMultipliers).filter(m => (m || 0) > 0).length;
+    return Object.values(this.stockAmounts).filter(v => (v || 0) > 0).length;
   }
 
-  setStockMultiplier(symbol: string, value: any) {
-    const n = Math.floor(Number(value));
-    this.stockMultipliers[symbol] = Number.isFinite(n) ? Math.min(Math.max(n, 0), this.MAX_STOCK_MULTIPLIER) : 0;
+  setStockAmount(symbol: string, value: any) {
+    const n = Math.round(Number(value));
+    this.stockAmounts[symbol] = Number.isFinite(n) ? Math.min(Math.max(n, 0), this.MAX_STOCK_AMOUNT) : 0;
   }
 
-  /** Shares this stock would trade this month at its multiple (null until the basis is known). */
+  /** Least cash for this stock: previous close ÷ leverage (null when unknown — not enforced then). */
+  minAmount(symbol: string): number | null {
+    const m = this.minAmounts?.[symbol]?.minAmount;
+    return m && m > 0 ? m : null;
+  }
+
+  /** An amount is set but below the stock's minimum. */
+  belowMin(symbol: string): boolean {
+    const a = this.stockAmounts[symbol] || 0;
+    const min = this.minAmount(symbol);
+    return a > 0 && !!min && a < min;
+  }
+
+  /** Shares this stock would trade this month for its amount (null until the basis is known). */
   stockQty(symbol: string): number | null {
     const open = this.monthBasis?.[symbol]?.open;
-    const m = this.stockMultipliers[symbol] || 0;
+    const a = this.stockAmounts[symbol] || 0;
     if (!open || open <= 0) return null;
-    return Math.floor((this.capitalPerStock * this.leverage * m) / open + 1e-9);
+    return Math.floor((a * this.leverage) / open + 1e-9);
+  }
+
+  /** An amount is set but buys no shares at this month's sizing price. */
+  noShares(symbol: string): boolean {
+    return (this.stockAmounts[symbol] || 0) > 0 && this.stockQty(symbol) === 0;
+  }
+
+  /** Amount needed for one share at this month's sizing price (shown when noShares). */
+  monthMin(symbol: string): number {
+    const open = this.monthBasis?.[symbol]?.open || 0;
+    return Math.ceil(open / this.leverage);
+  }
+
+  get stockAmountsValid(): boolean {
+    const stocks = this.strategy?.stocks ?? [];
+    return this.totalStockAmount > 0 && !stocks.some(st => this.belowMin(st.symbol) || this.noShares(st.symbol));
   }
 
   get unitLabel(): string {
@@ -164,13 +207,13 @@ export class DeployStrategyDialogComponent implements OnInit, OnDestroy, OnChang
   }
 
   get deployedCapital(): number {
-    if (this.perStock) return this.capitalPerStock * this.totalStockMultiple;
+    if (this.perStock) return this.totalStockAmount;
     return this.multiplier * (this.strategy?.minimumAmount || 0);
   }
 
   get canGoNext(): boolean {
     if (this.currentStep === 1) return !!this.selectedBroker;
-    if (this.currentStep === 2) return this.perStock ? this.totalStockMultiple >= 1 : this.multiplier >= 1;
+    if (this.currentStep === 2) return this.perStock ? this.stockAmountsValid : this.multiplier >= 1;
     return true;
   }
 
@@ -190,7 +233,7 @@ export class DeployStrategyDialogComponent implements OnInit, OnDestroy, OnChang
     // Re-entrancy guard: a deployment creates a userStrategy that trades real money,
     // so a second click must never emit a second `deployed`.
     if (this.isDeploying || !this.selectedBroker || !this.strategy) return;
-    if (this.perStock && this.totalStockMultiple < 1) return;
+    if (this.perStock && !this.stockAmountsValid) return;
     this.isDeploying = true;
     await new Promise(r => setTimeout(r, 1200));
 
@@ -199,10 +242,10 @@ export class DeployStrategyDialogComponent implements OnInit, OnDestroy, OnChang
       brokerAccountId: this.selectedBroker.id,
       brokerName: this.selectedBroker.broker,
       brokerDisplayName: this.selectedBroker.displayName,
-      multiplier: this.perStock ? this.totalStockMultiple : this.multiplier,
+      multiplier: this.perStock ? 1 : this.multiplier,
       deployedAmount: this.deployedCapital,
       strategyCode: this.strategy.strategyCode,
-      ...(this.perStock ? { stockMultipliers: { ...this.stockMultipliers } } : {}),
+      ...(this.perStock ? { stockAmounts: { ...this.stockAmounts } } : {}),
     });
 
     this.isDeploying = false;

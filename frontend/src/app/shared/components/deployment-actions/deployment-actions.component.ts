@@ -3,7 +3,7 @@ import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { DialogModule } from 'primeng/dialog';
 import { Subscription, firstValueFrom } from 'rxjs';
-import { DeploymentAction, DeploymentState, Strategy, UserStrategy } from '../../../models/strategy.model';
+import { DeploymentAction, DeploymentState, StockMinAmount, Strategy, UserStrategy } from '../../../models/strategy.model';
 import { BrokerAccount } from '../../../models/broker-account.model';
 import { StrategyService } from '../../../core/services/strategy.service';
 import { BrokerService } from '../../../core/services/broker.service';
@@ -76,7 +76,10 @@ export class DeploymentActionsComponent implements OnChanges, OnDestroy {
   settingsStrategy: Strategy | null = null;
   settingsAccounts: BrokerAccount[] = [];
   settingsMultiplier = 1;
+  /** Per-stock cash (₹) being edited; 0 = don't trade that stock. */
   settingsStocks: Record<string, number> = {};
+  /** Each stock's minimum amount (previous close ÷ leverage); empty when unknown. */
+  settingsMins: Record<string, StockMinAmount> = {};
   settingsAccountId = '';
   settingsLoading = false;
 
@@ -208,9 +211,13 @@ export class DeploymentActionsComponent implements OnChanges, OnDestroy {
     try {
       this.settingsStrategy = await firstValueFrom(this.strategyService.getStrategy(d.strategyId));
       this.settingsStocks = {};
+      const perMultiple = this.settingsStrategy?.capitalPerStock || 5000;
       for (const st of this.settingsStrategy?.stocks ?? []) {
-        this.settingsStocks[st.symbol] = d.stockMultipliers?.[st.symbol] ?? (d.stockMultipliers ? 0 : (d.multiplier || 1));
+        // Amounts win; older deployments stored multiples (₹capitalPerStock × multiple).
+        const mult = d.stockMultipliers?.[st.symbol] ?? (d.stockMultipliers ? 0 : (d.multiplier || 1));
+        this.settingsStocks[st.symbol] = d.stockAmounts ? (d.stockAmounts[st.symbol] ?? 0) : mult * perMultiple;
       }
+      this.settingsMins = this.perStock ? await this.strategyService.getVwapMinAmounts() : {};
       const accounts = await firstValueFrom(this.brokerService.getUserBrokerAccounts(d.userId));
       const allowed = this.settingsStrategy?.supportedBrokers?.length
         ? this.settingsStrategy.supportedBrokers
@@ -232,7 +239,16 @@ export class DeploymentActionsComponent implements OnChanges, OnDestroy {
     const body: Record<string, unknown> = {};
     const d = this.deployment;
     if (this.perStock) {
-      body['stockMultipliers'] = { ...this.settingsStocks };
+      const amounts: Record<string, number> = {};
+      for (const [sym, raw] of Object.entries(this.settingsStocks)) {
+        const a = Math.round(Number(raw) || 0);
+        if (a < 0) { this.dialogError = `${sym}: the amount can't be negative.`; return; }
+        const min = this.settingsMins[sym]?.minAmount || 0;
+        if (a > 0 && a < min) { this.dialogError = `${sym}: at least ₹${min.toLocaleString('en-IN')} (previous close ÷ 5), or 0 to skip it.`; return; }
+        amounts[sym] = a;
+      }
+      if (!Object.values(amounts).some(a => a > 0)) { this.dialogError = 'Put an amount on at least one stock.'; return; }
+      body['stockAmounts'] = amounts;
     } else if (this.settingsMultiplier !== d.multiplier) {
       const m = Math.round(Number(this.settingsMultiplier));
       if (!(m >= 1 && m <= 50)) { this.dialogError = 'Multiplier must be between 1 and 50.'; return; }

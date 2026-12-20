@@ -99,7 +99,7 @@ ACCOUNT_KEYS = ("id", "userId", "broker", "displayName", "brokerAccountId", "isC
                 "connectedAt", "lastRefreshedAt", "expiresAt", "autoLogin", "lastLoginAt", "lastLoginError",
                 "kotakSeenIp", "isMarketDataSource", "egressIp", "egressIpDedicated")
 DEP_KEYS = ("id", "userId", "strategyId", "strategyCode", "strategyName", "brokerAccountId", "brokerName",
-            "deployedAmount", "multiplier", "stockMultipliers", "status", "statusUpdatedAt", "deployedAt",
+            "deployedAmount", "multiplier", "stockMultipliers", "stockAmounts", "status", "statusUpdatedAt", "deployedAt",
             "pausedByAdmin", "lockedReason", "lastTradedAt", "offAfterToday", "settingsUpdatedAt")
 POS_KEYS = ("id", "userId", "userStrategyId", "strategyCode", "symbol", "side", "optionType", "strike",
             "quantity", "entryPrice", "exitPrice", "ltp", "pnl", "unrealizedPnl", "pnlInr", "unrealizedPnlInr",
@@ -122,7 +122,7 @@ def _vwap_no_stocks(dep: dict) -> bool:
     if dep.get("strategyCode") != ex.VWAP_CODE:
         return False
     from strategies import vwap_intraday as vw
-    return not any(m > 0 for m in vw.stock_multipliers(dep).values())
+    return not any(a > 0 for a in vw.stock_amounts(dep).values())
 
 
 def _deployment_rows(deps, positions_by_dep, stale_by_dep, prechecks, accounts) -> list[dict]:

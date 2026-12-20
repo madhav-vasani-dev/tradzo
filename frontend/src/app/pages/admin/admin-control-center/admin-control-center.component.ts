@@ -1,4 +1,5 @@
 import { Component, OnDestroy, OnInit, inject } from '@angular/core';
+import { perStockSizing } from '../../../core/stock-sizing';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
@@ -181,10 +182,10 @@ export class AdminControlCenterComponent implements OnInit, OnDestroy {
   }
 
   sizeLabel(d: AdminDeploymentRow): string {
-    if (d.stockMultipliers) {
-      const on = Object.entries(d.stockMultipliers).filter(([, v]) => v > 0);
+    const on = perStockSizing(d);
+    if (on) {
       if (!on.length) return 'No stocks selected';
-      const shown = on.slice(0, 2).map(([s, v]) => `${s} ${v}×`).join(' · ');
+      const shown = on.slice(0, 2).map(([s, v]) => `${s} ${v}`).join(' · ');
       return on.length > 2 ? `${shown} · +${on.length - 2}` : shown;
     }
     return `${d.multiplier || 1}×`;

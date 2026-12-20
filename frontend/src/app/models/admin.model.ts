@@ -23,6 +23,7 @@ export interface AdminDeploymentRow {
   deployedAmount: number;
   multiplier: number;
   stockMultipliers?: Record<string, number> | null;
+  stockAmounts?: Record<string, number> | null;
   status: any;
   pausedByAdmin: boolean;
   lockedReason?: string | null;

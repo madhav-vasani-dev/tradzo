@@ -416,6 +416,61 @@ async def month_basis(today: date | None = None, force: bool = False) -> dict[st
     return stocks
 
 
+# ── Previous close: the minimum amount a user can put on a stock ──────────────
+
+_prev_cache: dict = {"day": None, "stocks": {}}
+_prev_lock = threading.Lock()
+
+
+async def _prev_close(client: httpx.AsyncClient, token: str, symbol: str, today: date) -> dict | None:
+    """{"prevDay", "prevClose"}: the last completed trading day's close before `today`, from Historical
+    Candle V3 daily candles (they work without a token)."""
+    key = upstox_key(symbol)
+    to_d, from_d = today - timedelta(days=1), today - timedelta(days=15)
+    body = await _get_json(client, f"{UPSTOX_V3}/historical-candle/{_enc(key)}/days/1/"
+                                   f"{to_d.isoformat()}/{from_d.isoformat()}", token)
+    rows = [r for r in ((body.get("data") or {}).get("candles") or []) if _parse_ts(r[0]) and len(r) > 4]
+    rows = [r for r in rows if _parse_ts(r[0]).date() < today and float(r[4] or 0) > 0]
+    if not rows:
+        return None
+    last = max(rows, key=lambda r: _parse_ts(r[0]))
+    return {"prevDay": _parse_ts(last[0]).date().isoformat(), "prevClose": float(last[4])}
+
+
+async def min_amounts(today: date | None = None) -> dict[str, dict]:
+    """{symbol: {"prevDay", "prevClose", "minAmount"}}: the least cash a deployment can put on each
+    stock (previous close ÷ 5, i.e. one share at 5x MIS). Cached for the day; stocks Upstox can't
+    answer for are left out (the UI then doesn't enforce a minimum for them)."""
+    today = today or datetime.now(IST).date()
+    with _prev_lock:
+        if _prev_cache["day"] == today and all(s in _prev_cache["stocks"] for s in vw.SYMBOLS):
+            return dict(_prev_cache["stocks"])
+        have = dict(_prev_cache["stocks"]) if _prev_cache["day"] == today else {}
+    missing = [s for s in vw.SYMBOLS if s not in have]
+    try:
+        token = _token()
+    except Exception:  # noqa: BLE001 — candle URLs answer without a token
+        token = ""
+    async with httpx.AsyncClient(timeout=15) as client:
+        results = await asyncio.gather(*[_prev_close(client, token, s, today) for s in missing], return_exceptions=True)
+    for sym, res in zip(missing, results):
+        if isinstance(res, BaseException) or not res:
+            log.warning("VWAP: %s previous close not available: %s", sym, res)
+            continue
+        res["minAmount"] = vw.min_stock_amount(res["prevClose"])
+        have[sym] = res
+    with _prev_lock:
+        _prev_cache.update(day=today, stocks=dict(have))
+    return have
+
+
+def cached_min_amounts(today: date | None = None) -> dict[str, dict]:
+    """Today's minimum amounts if already fetched, else {} (never calls Upstox)."""
+    today = today or datetime.now(IST).date()
+    with _prev_lock:
+        return dict(_prev_cache["stocks"]) if _prev_cache["day"] == today else {}
+
+
 # ── NSE tokens (Kotak / Jainam) ───────────────────────────────────────────────
 
 _instr_cache: dict = {"day": None, "rows": None}

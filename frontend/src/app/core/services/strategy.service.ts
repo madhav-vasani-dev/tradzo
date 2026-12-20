@@ -16,7 +16,7 @@ import {
 } from '@angular/fire/firestore';
 import { Observable } from 'rxjs';
 import { map } from 'rxjs/operators';
-import { Strategy, UserStrategy, Position, StockMonthBasis, DeploymentState, DeploymentAction } from '../../models/strategy.model';
+import { Strategy, UserStrategy, Position, StockMonthBasis, StockMinAmount, DeploymentState, DeploymentAction } from '../../models/strategy.model';
 import { BrokerName } from '../../models/broker-account.model';
 import { BACKEND_BASE_URL } from '../config';
 import { Auth } from '@angular/fire/auth';
@@ -112,7 +112,7 @@ export class StrategyService {
     brokerName: BrokerName,
     deployedAmount: number,
     multiplier: number,
-    stockMultipliers?: Record<string, number>,
+    stockAmounts?: Record<string, number>,
   ): Promise<void> {
     const userStrategyRef = collection(this.firestore, 'userStrategies');
     await addDoc(userStrategyRef, {
@@ -124,7 +124,7 @@ export class StrategyService {
       brokerName,
       deployedAmount,
       multiplier,
-      ...(stockMultipliers ? { stockMultipliers } : {}),
+      ...(stockAmounts ? { stockAmounts } : {}),
       status: 'enabled',
       statusUpdatedAt: serverTimestamp(),
       deployedAt: serverTimestamp(),
@@ -153,6 +153,23 @@ export class StrategyService {
     try {
       const token = await this.auth.currentUser?.getIdToken();
       const res = await fetch(`${BACKEND_BASE_URL}/execution/vwap/month-basis`, {
+        headers: { 'Authorization': `Bearer ${token}` }
+      });
+      if (!res.ok) return {};
+      return await res.json();
+    } catch {
+      return {};
+    }
+  }
+
+  /**
+   * VWAP Intraday: the least cash each stock can be deployed with — previous close ÷ 5 (one share
+   * at 5x MIS). Empty object (no minimum enforced) when the backend can't tell.
+   */
+  async getVwapMinAmounts(): Promise<Record<string, StockMinAmount>> {
+    try {
+      const token = await this.auth.currentUser?.getIdToken();
+      const res = await fetch(`${BACKEND_BASE_URL}/execution/vwap/min-amounts`, {
         headers: { 'Authorization': `Bearer ${token}` }
       });
       if (!res.ok) return {};

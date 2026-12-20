@@ -314,6 +314,18 @@ async def vwap_month_basis(force: bool = False, current_user: dict = Depends(get
     return await vwap_market_data.month_basis(force=force)
 
 
+@router.get("/vwap/min-amounts")
+async def vwap_min_amounts(current_user: dict = Depends(get_current_user)):
+    """Least cash per stock for VWAP Intraday: previous close ÷ 5 (one share at 5x MIS).
+    {symbol: {prevDay, prevClose, minAmount}}; a stock Upstox can't answer for is left out."""
+    from services import vwap_market_data
+    try:
+        return await vwap_market_data.min_amounts()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("VWAP min amounts failed: %s", exc)
+        return {}
+
+
 @router.post("/trigger-vwap-exit")
 async def trigger_vwap_exit(admin: dict = Depends(get_current_admin)):
     """Square off every open VWAP Intraday position now (same as the 14:59:59 square-off)."""

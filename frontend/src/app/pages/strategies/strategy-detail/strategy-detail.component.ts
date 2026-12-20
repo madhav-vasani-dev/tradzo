@@ -225,18 +225,18 @@ export class StrategyDetailComponent implements OnInit, OnDestroy {
         config.brokerName,
         config.deployedAmount,
         config.multiplier,
-        config.stockMultipliers
+        config.stockAmounts
       );
 
       this.isDeployed = true;
-      const perStock = config.stockMultipliers
-        ? Object.entries(config.stockMultipliers).filter(([, v]) => v > 0).map(([s, v]) => `${s} ${v}x`).join(', ')
+      const perStock = config.stockAmounts
+        ? Object.entries(config.stockAmounts).filter(([, v]) => v > 0).map(([s, v]) => `${s} ${fmtMoney(v, 'INR')}`).join(', ')
         : '';
       this.messageService.add({
         severity: 'success',
         summary: 'Strategy Deployed!',
         detail: perStock
-          ? `${config.strategy.name} deployed successfully with per-stock multiples: ${perStock}.`
+          ? `${config.strategy.name} deployed successfully with per-stock amounts: ${perStock}.`
           : `${config.strategy.name} deployed successfully with ${config.multiplier}x lot multiplier.`,
         life: 6000
       });

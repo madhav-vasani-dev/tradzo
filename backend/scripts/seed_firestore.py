@@ -269,8 +269,9 @@ VWAP_INTRADAY_DOC = {
         "above VWAP, SHORT when 2 close below — checked at the 59th second of each candle from "
         "09:44:59 to 14:44:59, max 1 trade per stock per day. Stop-loss: exit when 2 completed "
         "15-minute candles after entry close back across VWAP (at the 59th second); anything still "
-        "open is squared off at 14:59:59. Quantity is fixed for the month from the first trading day's "
-        "09:15 open."
+        "open is squared off at 14:59:59. You choose the cash for each stock (at least the previous "
+        "day's close ÷ 5, i.e. one share); quantity = cash × 5 ÷ the first trading day's 09:15 open, "
+        "fixed for the month."
     ),
     "category": "Equity",
     "instrumentType": "NSE Equity Intraday (MIS 5x)",
