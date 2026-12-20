@@ -14,7 +14,7 @@ Admin endpoints (admin claim required):
 from __future__ import annotations
 
 import logging
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import as_completed
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
@@ -28,7 +28,7 @@ from models.seasonality import (
     TradeScannerResult,
     UpcomingTradesRequest,
 )
-from services import firebase_service, gdrive_service, seasonality_service
+from services import compute_worker, firebase_service, gdrive_service, seasonality_service
 from utils.auth import get_current_user, get_current_admin
 
 logger = logging.getLogger("tradzo.seasonality_router")
@@ -137,8 +137,21 @@ def get_results(
 
     if missing_symbols:
         logger.info("Computing on-the-fly for missing symbols: %s (%s / %s)", missing_symbols, mode, requested_years)
-        for sym in missing_symbols:
-            computed = seasonality_service.compute_single_stock_seasonality(sym, mode, requested_years, return_basis=basis)  # type: ignore[arg-type]
+        # In the seasonality worker processes, not the trading server (services/compute_worker.py).
+        missing_symbols = seasonality_service.skip_recent_failures(missing_symbols, "Seasonality results")
+        futures = {
+            compute_worker.submit(seasonality_service.compute_single_stock_seasonality,
+                                  sym, mode, requested_years, return_basis=basis): sym  # type: ignore[arg-type]
+            for sym in missing_symbols
+        }
+        for future in as_completed(futures):
+            sym = futures[future]
+            try:
+                computed = future.result()
+            except Exception:  # noqa: BLE001
+                logger.exception("On-the-fly compute failed for %s", sym)
+                computed = None
+            seasonality_service.note_compute_result(sym, bool(computed))
             if computed:
                 results.append(computed)
 
@@ -193,26 +206,27 @@ def upcoming_trades(
 
 def _compute_missing_daily_data(missing_symbols: list[str], return_basis: str = "open") -> None:
     """
-    Compute daily/max seasonality for stocks that don't have it cached yet, in
-    parallel. Each stock is a Drive download + pandas resample — dominated by
-    network I/O, so threads (not processes) give a real speedup here.
-    Runs synchronously so the scan response is complete on the first call
-    instead of trickling in over later requests.
+    Compute daily/max seasonality for stocks that don't have it cached yet. Each stock is a Drive
+    download + pandas resample over years of 1-minute data, so it runs in the seasonality worker
+    processes (services/compute_worker.py), never in the trading server's own process. Stocks whose
+    data failed to load in the last hour are skipped. Waits for all of them, so the scan response is
+    complete on the first call instead of trickling in over later requests.
     """
-    with ThreadPoolExecutor(max_workers=min(10, len(missing_symbols))) as pool:
-        futures = {
-            pool.submit(
-                seasonality_service.compute_single_stock_seasonality,
-                sym, "daily", "max", return_basis=return_basis  # type: ignore[arg-type]
-            ): sym
-            for sym in missing_symbols
-        }
-        for future in as_completed(futures):
-            sym = futures[future]
-            try:
-                future.result()
-            except Exception:
-                logger.exception("Failed to compute daily/max for %s", sym)
+    missing_symbols = seasonality_service.skip_recent_failures(missing_symbols, "Seasonality scan")
+    futures = {
+        compute_worker.submit(
+            seasonality_service.compute_single_stock_seasonality,
+            sym, "daily", "max", return_basis=return_basis  # type: ignore[arg-type]
+        ): sym
+        for sym in missing_symbols
+    }
+    for future in as_completed(futures):
+        sym = futures[future]
+        try:
+            seasonality_service.note_compute_result(sym, bool(future.result()))
+        except Exception:
+            seasonality_service.note_compute_result(sym, False)
+            logger.exception("Failed to compute daily/max for %s", sym)
 
 
 @router.get("/predefined-scans", summary="Get predefined daily scan results (cached per day)")
@@ -438,6 +452,7 @@ async def add_stock(
             "lastAnalysisAt": None,
         }
     )
+    seasonality_service.forget_failure(sym)
     logger.info("Admin %s added stock %s (URL downloaded: %d bytes).", admin.get("uid"), sym, download_bytes)
     return {"symbol": sym, "status": "created", "downloaded_bytes": download_bytes}
 
@@ -626,6 +641,7 @@ async def upload_stock_file(
             }
         )
 
+    seasonality_service.forget_failure(sym)
     logger.info("Admin %s updated data for %s (%d bytes verified in-memory).", admin.get("uid"), sym, size_bytes)
     return {"symbol": sym, "status": "verified", "size_bytes": size_bytes}
 
@@ -773,9 +789,11 @@ async def run_analysis_stream(
             yield json.dumps({"type": "stock_start", "symbol": symbol}) + "\n"
             await asyncio.sleep(0)
 
-            stock_summary = seasonality_service.compute_and_cache_stock(
-                symbol, modes, year_ranges, data_url=data_url
-            )
+            # In a worker process and awaited, so the event loop (every other request) keeps running.
+            stock_summary = await asyncio.wrap_future(compute_worker.submit(
+                seasonality_service.compute_and_cache_stock, symbol, modes, year_ranges, data_url=data_url
+            ))
+            seasonality_service.note_compute_result(symbol, any(v == "ok" for v in stock_summary.values()))
 
             for combo_key, status in stock_summary.items():
                 done += 1

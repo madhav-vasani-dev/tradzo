@@ -46,6 +46,8 @@ async def lifespan(app: FastAPI):
     # Shutdown
     await live_feed_service.stop()
     shutdown_scheduler()
+    from services import compute_worker
+    compute_worker.shutdown()
     log.info("Tradzo backend stopped.")
 
 

@@ -44,8 +44,14 @@ Market data sources (Mon–Fri):
 Kotak Neo (Mon–Fri):
   08:45     kotak_daily_login     — fresh TOTP + MPIN session for every connected account
 
-Continuous:
+Continuous (trading days only):
   every minute  sync_order_statuses — poll open positions for SL/target hits
+
+Market calendar: every job is gated by services/market_calendar.py when it fires. NSE jobs
+(Nifty, VWAP) skip NSE holidays; Crude Oil Mini straddle jobs need both MCX sessions; Crude
+12.26 needs the MCX evening session (before 17:00 only its pre-check runs on a morning-closed
+day); shared jobs (resets, logins, market data, sync) run if NSE or MCX trades that day.
+Weekends are always closed.
 
 Entry jobs are scheduled `settings.entry_prestage_lead_seconds` EARLY. The job spends
 that lead window on Firestore reads, token decryption, instrument resolution and the
@@ -126,6 +132,12 @@ def start_scheduler() -> BackgroundScheduler | None:
         return None
     if _scheduler is not None:
         return _scheduler
+    import multiprocessing
+    if multiprocessing.parent_process() is not None:
+        # A child process (e.g. a seasonality worker) must never run its own scheduler: it would
+        # fire every trading job a second time.
+        log.warning("Not starting the scheduler in a child process.")
+        return None
 
     # Own thread (not the web server's event loop) and own worker pools: a stalled request
     # handler or a burst of jobs can no longer push a job past its start time.
@@ -182,6 +194,11 @@ def start_scheduler() -> BackgroundScheduler | None:
         CronTrigger(day_of_week="*", hour="*", minute="*", timezone=IST),
         id="sync_order_statuses",
         replace_existing=True,
+        # APScheduler's default grace is 1 s: a brief stall dropped the run and raised a "server busy"
+        # alarm (20 Dec 2026). A sync a few seconds late is harmless; the next minute's run is coalesced.
+        misfire_grace_time=30,
+        coalesce=True,
+        max_instances=1,
     )
 
     # ── 15:29 — Nifty Exit: cancel SL orders, square off remaining positions ─
@@ -385,6 +402,8 @@ def start_scheduler() -> BackgroundScheduler | None:
     for job in _scheduler.get_jobs():
         if job.id.startswith(_CRITICAL_PREFIXES):
             job.modify(executor="critical")
+        # Nothing runs while its market is closed (weekends, NSE/MCX holidays, closed MCX sessions).
+        job.modify(func=_market_gate(job.id, job.func))
     from apscheduler.events import (EVENT_JOB_ERROR, EVENT_JOB_EXECUTED, EVENT_JOB_MAX_INSTANCES,
                                     EVENT_JOB_MISSED)
     _scheduler.add_listener(_record_job_event, EVENT_JOB_EXECUTED | EVENT_JOB_ERROR | EVENT_JOB_MISSED
@@ -392,6 +411,65 @@ def start_scheduler() -> BackgroundScheduler | None:
     _scheduler.start()
     log.info("Scheduler started (IST) with %d jobs.", len(_scheduler.get_jobs()))
     return _scheduler
+
+
+# ── Market calendar gate ──────────────────────────────────────────────────────
+
+def _ist_now() -> datetime:
+    return datetime.now(_IST_TZ)
+
+
+_market_notes: set[tuple[str, str]] = set()      # (date, key) already logged today
+
+
+def _market_gate(job_id: str, fn):
+    """Wrap a job so it does nothing while its market is closed (services/market_calendar.py)."""
+    import functools
+
+    @functools.wraps(fn)
+    def _gated(*args, **kwargs):
+        from services import market_calendar
+        now = _ist_now()
+        ok, why = market_calendar.allows(job_id, now)
+        if not ok:
+            _note_market(now, f"job:{job_id}", lambda: log.info("Market closed (%s): skipping %s.", why, job_id))
+            if why != "weekend":
+                _note_market(now, f"closed:{why}", lambda: _activity(
+                    "market_closed", f"Market closed today ({why}): trading jobs for it are skipped.", "info", now))
+            return {"status": "market_closed", "reason": why}
+        _warn_unlisted_year(now)
+        return fn(*args, **kwargs)
+    return _gated
+
+
+def _warn_unlisted_year(now: datetime) -> None:
+    from services import market_calendar
+    d = now.date()
+    missing = [ex for ex in ("NSE", "MCX") if not market_calendar.year_listed(ex, d)]
+    if missing:
+        msg = (f"The {' and '.join(missing)} holiday list for {d.year} isn't in the app yet, so every weekday "
+               f"is treated as a trading day. Add it to backend/services/market_calendar.py.")
+        _note_market(now, f"unlisted:{d.year}", lambda: (log.warning(msg), _activity("market_calendar", msg, "warning", now)))
+
+
+def _note_market(now: datetime, key: str, action) -> None:
+    """Run `action` once per day per key (keeps logs and Firestore writes to one a day)."""
+    day = now.strftime("%Y-%m-%d")
+    if (day, key) in _market_notes:
+        return
+    _market_notes.add((day, key))
+    if len(_market_notes) > 500:                   # forget earlier days
+        for k in [k for k in _market_notes if k[0] != day]:
+            _market_notes.discard(k)
+    try:
+        action()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Could not log the market-calendar note: %s", exc)
+
+
+def _activity(kind: str, msg: str, severity: str, now: datetime) -> None:
+    from services import execution_service
+    execution_service._log(kind, msg, severity, date_str=now.strftime("%Y-%m-%d"))
 
 
 # ── Job results, for the admin Control Center ────────────────────────────────

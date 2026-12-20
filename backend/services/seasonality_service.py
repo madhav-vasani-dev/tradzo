@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import io
 import logging
+import threading
+import time
 from datetime import date, datetime, timedelta
 from typing import Any, Literal, Optional
 
@@ -43,6 +45,44 @@ _COL_MAP = {
 
 ViewMode = Literal["daily", "weekly", "monthly"]
 YEAR_OPTIONS = {5, 10, 15, 20, 25}
+
+# ── Stocks whose data recently couldn't be loaded ─────────────────────────────
+# A stock whose CSV download (or compute) failed is not retried by automatic scans for an hour:
+# every scan used to re-download it, with Drive's retries, inside the trading server (20 Dec 2026).
+# Kept in the web process, which is where scans are started; admin uploads clear it.
+FAILURE_TTL_S = 3600
+_recent_failures: dict[str, float] = {}
+_failures_lock = threading.Lock()
+
+
+def recently_failed(symbol: str) -> bool:
+    with _failures_lock:
+        at = _recent_failures.get(symbol.upper())
+        if at is not None and time.monotonic() - at >= FAILURE_TTL_S:
+            _recent_failures.pop(symbol.upper(), None)
+            at = None
+    return at is not None
+
+
+def note_compute_result(symbol: str, ok: bool) -> None:
+    with _failures_lock:
+        if ok:
+            _recent_failures.pop(symbol.upper(), None)
+        else:
+            _recent_failures[symbol.upper()] = time.monotonic()
+
+
+def forget_failure(symbol: str) -> None:
+    note_compute_result(symbol, True)
+
+
+def skip_recent_failures(symbols: list[str], context: str) -> list[str]:
+    """symbols minus those that failed within the last hour (logged once per call)."""
+    keep = [s for s in symbols if not recently_failed(s)]
+    skipped = len(symbols) - len(keep)
+    if skipped:
+        logger.info("%s: skipping %d stock(s) whose data failed to load in the last hour.", context, skipped)
+    return keep
 
 
 # ── CSV parsing ───────────────────────────────────────────────────────────────
@@ -893,15 +933,23 @@ def compute_and_cache_all(
         logger.warning("No stocks found in seasonalityStocks collection.")
         return {"error": "No stocks configured."}
 
+    from services import compute_worker
+
     all_summary: dict[str, Any] = {}
     for doc in stock_docs:
         symbol = doc.id
         data = doc.to_dict()
         data_url = data.get("dataUrl")
         logger.info("Computing seasonality for %s (in-memory) …", symbol)
-        all_summary[symbol] = compute_and_cache_stock(
-            symbol, modes, year_ranges, progress_callback, data_url=data_url
-        )
+        if progress_callback is None:
+            # In a seasonality worker process, not the trading server (services/compute_worker.py).
+            all_summary[symbol] = compute_worker.run(compute_and_cache_stock, symbol, modes, year_ranges,
+                                                     data_url=data_url)
+        else:                                  # a callback can't cross processes
+            all_summary[symbol] = compute_and_cache_stock(
+                symbol, modes, year_ranges, progress_callback, data_url=data_url
+            )
+        note_compute_result(symbol, any(v == "ok" for v in all_summary[symbol].values()))
 
     logger.info("Compute-all complete. %d stocks processed.", len(stock_docs))
     return all_summary
@@ -998,9 +1046,11 @@ def compute_predefined_scans_for_date(
     dict keyed by preset ID → list of trade signal dicts.
     """
     import concurrent.futures
+    from services import compute_worker
 
     # ── Collect all symbols present in the open-basis results ────────────────
     all_symbols = list({r.get("symbol") for r in open_basis_results if r.get("symbol")})
+    all_symbols = skip_recent_failures(all_symbols, f"Predefined scans [{target_date}]")
 
     # ── Compute prev_close results in parallel (Drive downloads, no cache write) ─
     logger.info(
@@ -1008,24 +1058,26 @@ def compute_predefined_scans_for_date(
         target_date, len(all_symbols),
     )
     prev_close_results: list[dict] = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=min(10, max(len(all_symbols), 1))) as pool:
-        futures_map = {
-            pool.submit(
-                compute_single_stock_seasonality,
-                sym, "daily", "max",
-                return_basis="prev_close",
-                save_to_cache=False,   # keep seasonalityResults at open-basis
-            ): sym
-            for sym in all_symbols
-        }
-        for future in concurrent.futures.as_completed(futures_map):
-            sym = futures_map[future]
-            try:
-                result = future.result()
-                if result:
-                    prev_close_results.append(result)
-            except Exception:
-                logger.exception("Predefined scans: prev_close compute failed for %s", sym)
+    # In the seasonality worker processes, never in the trading server (services/compute_worker.py).
+    futures_map = {
+        compute_worker.submit(
+            compute_single_stock_seasonality,
+            sym, "daily", "max",
+            return_basis="prev_close",
+            save_to_cache=False,   # keep seasonalityResults at open-basis
+        ): sym
+        for sym in all_symbols
+    }
+    for future in concurrent.futures.as_completed(futures_map):
+        sym = futures_map[future]
+        try:
+            result = future.result()
+            note_compute_result(sym, bool(result))
+            if result:
+                prev_close_results.append(result)
+        except Exception:
+            note_compute_result(sym, False)
+            logger.exception("Predefined scans: prev_close compute failed for %s", sym)
 
     logger.info(
         "Predefined scans [%s]: prev_close computed for %d / %d symbols",
