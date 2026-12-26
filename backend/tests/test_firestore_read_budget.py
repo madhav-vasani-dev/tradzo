@@ -58,6 +58,29 @@ def test_live_pnl_reads_positions_once_a_minute_and_skips_small_moves(monkeypatc
     assert writes == [100.0, 200.0]            # ₹0.5 and ₹0.8 moves were not written
 
 
+def test_live_pnl_keeps_the_highest_and_lowest_price(monkeypatch):
+    writes = []
+    pos = {"id": "p1", "status": "open", "entryPrice": 100.0, "quantity": 10, "instrumentKey": "NSE_FO|1"}
+    monkeypatch.setattr(lf, "_open_positions", lambda: [dict(pos)])
+    monkeypatch.setattr(lf, "_apply_subscriptions", lambda rows: set())
+    monkeypatch.setattr(lf, "_tick_range", {})
+    monkeypatch.setattr(lf, "_ltp_cache", {})
+    from services import position_service
+    monkeypatch.setattr(position_service, "update_position", lambda pid, upd: writes.append(upd))
+    lf.refresh_positions_now()
+
+    def cycle(*ticks):
+        for price in ticks:
+            lf._record_ticks({"NSE_FO|1": price})
+        asyncio.run(lf.mark_open_positions())
+
+    cycle(150.0, 90.0)            # first mark: earlier ticks may predate the entry
+    cycle(130.0, 70.0, 90.0)      # a spike and a dip between marks, back to the same price
+    cycle(90.0)                   # nothing new: no write
+    cycle(95.0)                   # price moves inside the range: the range is kept
+    assert [(w["lowLtp"], w["highLtp"]) for w in writes] == [(90.0, 90.0), (70.0, 130.0), (70.0, 130.0)]
+
+
 def test_feed_waits_instead_of_spinning_without_a_token(monkeypatch):
     sleeps = []
     monkeypatch.setattr(lf, "_stopping", False)

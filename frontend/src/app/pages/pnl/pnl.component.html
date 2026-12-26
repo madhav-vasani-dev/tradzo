@@ -162,7 +162,9 @@
         <div class="th col-price">Avg Entry</div>
         <div class="th col-price">Avg Exit</div>
         <div class="th col-qty">Qty</div>
-        <div class="th col-pnl text-right">PnL</div>
+        <div class="th col-range text-right">Highest PnL</div>
+        <div class="th col-range text-right">Lowest PnL</div>
+        <div class="th col-pnl text-right">Final PnL</div>
       </div>
 
       <div class="table-body">
@@ -187,7 +189,22 @@
             <div class="td col-price" data-label="Avg Entry">{{ posPrice(pos, 'entryPrice') }}</div>
             <div class="td col-price" data-label="Avg Exit">{{ pos.exitPrice ? posPrice(pos, 'exitPrice') : '—' }}</div>
             <div class="td col-qty" data-label="Qty">{{ pos.quantity }}</div>
-            <div class="td col-pnl text-right font-semibold" data-label="PnL" [class]="getPnlClass(effectivePnl(pos))">
+            @let range = pnlRange(pos);
+            @for (item of [{ label: 'Highest PnL', point: range?.highest }, { label: 'Lowest PnL', point: range?.lowest }]; track item.label) {
+              <div class="td col-range text-right" [attr.data-label]="item.label">
+                @if (item.point; as point) {
+                  <span class="range-cell">
+                    <span class="font-semibold" [class]="getPnlClass(point.pnl)">
+                      {{ point.pnl > 0 ? '+' : '' }}{{ formatMoney(point.pnl, range?.currency) }}
+                    </span>
+                    <span class="range-at">at {{ formatPrice(point.price, range?.currency) }} · total {{ formatMoney(point.value, range?.currency) }}</span>
+                  </span>
+                } @else {
+                  —
+                }
+              </div>
+            }
+            <div class="td col-pnl text-right font-semibold" data-label="Final PnL" [class]="getPnlClass(effectivePnl(pos))">
               {{ effectivePnl(pos) > 0 ? '+' : '' }}{{ hasPnl(pos) ? posPnl(pos) : '—' }}
             </div>
           </div>

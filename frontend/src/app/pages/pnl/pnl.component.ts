@@ -6,6 +6,7 @@ import { AuthService } from '../../core/services/auth.service';
 import { StrategyService } from '../../core/services/strategy.service';
 import { AdminService } from '../../core/services/admin.service';
 import { formatMoney, formatDate, CurrencyCode } from '../../core/format';
+import { pnlRange } from '../../core/pnl-range';
 
 @Component({
   selector: 'app-pnl',
@@ -152,11 +153,21 @@ export class PnlComponent implements OnInit {
 
   // Exports
 
+  readonly pnlRange = pnlRange;
+
+  formatPrice(value: number, currency?: CurrencyCode): string {
+    return formatMoney(value, currency, { decimals: 2 });
+  }
+
   exportCSV() {
     if (this.positions.length === 0) return;
 
-    const headers = ['Date', 'Symbol', 'Broker', 'Type', 'Strike', 'Entry Price', 'Exit Price', 'Qty', 'P&L'];
-    const rows = this.positions.map((p: any) => [
+    const headers = ['Date', 'Symbol', 'Broker', 'Type', 'Strike', 'Entry Price', 'Exit Price', 'Qty',
+      'Highest P&L', 'Price at Highest P&L', 'Lowest P&L', 'Price at Lowest P&L', 'Final P&L'];
+    const money = (v?: number) => (v === undefined ? '—' : v.toFixed(2));
+    const rows = this.positions.map((p: any) => {
+      const range = pnlRange(p);
+      return [
       p.date,
       p.symbol,
       p.broker.toUpperCase(),
@@ -165,8 +176,13 @@ export class PnlComponent implements OnInit {
       p.entryPriceInr ?? p.entryPrice,
       (p.exitPriceInr ?? p.exitPrice) ?? '—',
       p.quantity,
+      money(range?.highest.pnl),
+      money(range?.highest.price),
+      money(range?.lowest.pnl),
+      money(range?.lowest.price),
       this.hasPnl(p) ? this.effectivePnl(p, true) : '—'
-    ]);
+      ];
+    });
 
     const csvContent = [
       headers.join(','),

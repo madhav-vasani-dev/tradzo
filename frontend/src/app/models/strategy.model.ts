@@ -209,6 +209,11 @@ export interface Position {
   /** Last traded price, streamed from the broker websocket while the position is open. */
   ltp?: number | null;
   ltpInr?: number | null;
+  /** Highest and lowest price seen while the position was open. */
+  highLtp?: number | null;
+  lowLtp?: number | null;
+  highLtpInr?: number | null;
+  lowLtpInr?: number | null;
   /** Mark-to-market P&L on an open position, refreshed every few seconds. */
   unrealizedPnl?: number | null;
   unrealizedPnlInr?: number | null;

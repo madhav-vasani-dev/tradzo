@@ -376,6 +376,10 @@
 .col-price { width: 12%; min-width: 100px; }
 .col-qty { width: 8%; min-width: 60px; }
 .col-pnl { width: 12%; min-width: 100px; }
+.col-range { width: 14%; min-width: 130px; }
+
+.range-cell { display: inline-flex; flex-direction: column; gap: 2px; }
+.range-at { font-size: 0.72rem; color: #8B95B0; }
 
 .text-right { text-align: right; justify-content: flex-end; }
 .font-semibold { font-weight: 600; }

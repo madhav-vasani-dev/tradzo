@@ -10,6 +10,7 @@ import { Subscription } from 'rxjs';
 import { StrategyService } from '../../core/services/strategy.service';
 import { UserStrategy, Position } from '../../models/strategy.model';
 import { formatMoney, CurrencyCode } from '../../core/format';
+import { pnlRange } from '../../core/pnl-range';
 import { AuthService } from '../../core/services/auth.service';
 import { TradzoUser } from '../../models/user.model';
 
@@ -216,6 +217,12 @@ export class DashboardComponent implements OnInit, OnDestroy {
     const inr = pos?.[`${base}Inr`];
     if (inr !== undefined && inr !== null) return formatMoney(inr, 'INR', { decimals: 2 });
     return formatMoney(pos?.[base], pos?.currency, { decimals: 2 });
+  }
+
+  readonly pnlRange = pnlRange;
+
+  formatPrice(value: number, currency?: CurrencyCode): string {
+    return formatMoney(value, currency, { decimals: 2 });
   }
 
   /** A position PnL (booked, or live while open), preferring the INR-equivalent field. */

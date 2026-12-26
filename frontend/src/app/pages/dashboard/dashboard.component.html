@@ -177,6 +177,22 @@
                   </div>
                 </div>
 
+                @if (pnlRange(pos); as range) {
+                  <div class="pnl-range">
+                    @for (item of [{ label: 'Highest PnL', point: range.highest }, { label: 'Lowest PnL', point: range.lowest }]; track item.label) {
+                      <div class="range-col">
+                        <span class="label">{{ item.label }}</span>
+                        <span class="amount" [class]="getPnlClass(item.point.pnl)">
+                          {{ item.point.pnl > 0 ? '+' : '' }}{{ formatMoney(item.point.pnl, range.currency) }}
+                        </span>
+                        <span class="at">
+                          at {{ formatPrice(item.point.price, range.currency) }} · total {{ formatMoney(item.point.value, range.currency) }}
+                        </span>
+                      </div>
+                    }
+                  </div>
+                }
+
                 <div class="pos-footer">
                   <div class="pnl-wrapper">
                     <span class="pnl-label">{{ pos.status === 'open' ? 'PnL (live)' : 'PnL' }}</span>

@@ -15,6 +15,10 @@ stays reserved for the booked result the exit paths write. The UI shows `pnl` on
 exists and falls back to `unrealizedPnl` while the position is open, so a mark landing in
 the same instant a position closes can't clobber the realised number.
 
+`highLtp` / `lowLtp`: the highest and lowest price seen while the position was open. They
+include every websocket tick between two marks; a REST- or Kotak-priced position only has
+the marked samples. The UI turns them into the highest and lowest P&L of the position.
+
 Instrument keys
 ---------------
 Upstox keys look like "NSE_FO|43427". Jainam stores the bare NSE token as `instrumentKey`,
@@ -53,6 +57,8 @@ UPSTOX_AUTHORIZE_URL = "https://api.upstox.com/v3/feed/market-data-feed/authoriz
 
 # instrument key → last traded price, populated by the websocket.
 _ltp_cache: dict[str, float] = {}
+# instrument key → (lowest, highest) tick since the last mark, so a spike between marks counts.
+_tick_range: dict[str, tuple[float, float]] = {}
 # Instrument keys the feed should be subscribed to, refreshed from open positions.
 _wanted: set[str] = set()
 _subscribed: set[str] = set()
@@ -169,6 +175,14 @@ def _decode_feed(payload: bytes) -> dict[str, float]:
     return out
 
 
+def _record_ticks(ticks: dict[str, float]) -> None:
+    """Store the latest price of each instrument and widen its range since the last mark."""
+    _ltp_cache.update(ticks)
+    for key, price in ticks.items():
+        low, high = _tick_range.get(key, (price, price))
+        _tick_range[key] = (min(low, price), max(high, price))
+
+
 # ── Subscription set ──────────────────────────────────────────────────────────
 
 def _open_positions() -> list[dict] | None:
@@ -255,6 +269,7 @@ async def _feed_session() -> None:
                     await _send_subscription(ws, drop, "unsub")
                     for k in drop:
                         _ltp_cache.pop(k, None)
+                        _tick_range.pop(k, None)
                 _subscribed = set(_wanted)
                 if add or drop:
                     log.info("Live feed subscriptions: %d instrument(s).", len(_subscribed))
@@ -265,7 +280,7 @@ async def _feed_session() -> None:
             async for message in ws:
                 if isinstance(message, str):
                     continue  # control/ack frames
-                _ltp_cache.update(_decode_feed(message))
+                _record_ticks(_decode_feed(message))
         finally:
             syncer.cancel()
 
@@ -344,6 +359,9 @@ async def mark_open_positions() -> dict:
 
     usd_inr = float(getattr(settings, "usd_to_inr_rate", 85.0))
     marked = 0
+    # Taken once per cycle: several users can hold the same instrument.
+    ranges = dict(_tick_range)
+    _tick_range.clear()
 
     for pos in positions:
         if pos.get("status") != "open":
@@ -363,18 +381,36 @@ async def mark_open_positions() -> dict:
         # Deliberately NOT `pnl`: that field is the booked result written by the exit
         # paths. Marking into a separate field means a mark can never land on top of a
         # realised P&L if a position closes mid-cycle.
+        # A position's first mark uses only the current price: earlier ticks on the same
+        # instrument may be from before its entry.
+        prev_low, prev_high = pos.get("lowLtp"), pos.get("highLtp")
+        low = high = ltp
+        if prev_low is not None and prev_high is not None:
+            tick_low, tick_high = ranges.get(upstox_key_for(pos), (ltp, ltp))
+            low = min(float(prev_low), tick_low, ltp)
+            high = max(float(prev_high), tick_high, ltp)
+
         updates: dict = {
             "ltp": round(ltp, 4),
+            "lowLtp": round(low, 4),
+            "highLtp": round(high, 4),
             "unrealizedPnl": pnl,
             "pnlUpdatedAt": datetime.now(IST),
         }
         if str(pos.get("currency", "")).upper() == "USD":
             updates["ltpInr"] = round(ltp * usd_inr, 2)
             updates["unrealizedPnlInr"] = round(pnl * usd_inr, 2)
+            updates["lowLtpInr"] = round(low * usd_inr, 2)
+            updates["highLtpInr"] = round(high * usd_inr, 2)
 
         # Skip small changes: every write is billed, and is also a read for each dashboard
         # streaming this position. A mark moves the shown P&L only when it changes by ₹1+.
-        if pos.get("unrealizedPnl") is not None and abs(float(pos["unrealizedPnl"]) - pnl) < PNL_WRITE_MIN_CHANGE:
+        # A new high or low is written on the same ₹1 rule.
+        pnl_moved = (pos.get("unrealizedPnl") is None
+                     or abs(float(pos["unrealizedPnl"]) - pnl) >= PNL_WRITE_MIN_CHANGE)
+        range_moved = (prev_low is None or prev_high is None
+                       or max(float(prev_low) - low, high - float(prev_high)) * qty * units >= PNL_WRITE_MIN_CHANGE)
+        if not (pnl_moved or range_moved):
             continue
         try:
             from services import position_service
