@@ -110,3 +110,13 @@ def test_unlisted_year_runs_but_warns_once_a_day(started, monkeypatch):
     assert ran == [True, True]
     warns = [m for k, m in logs if k == "market_calendar"]
     assert len(warns) == 1 and "2027" in warns[0]
+
+
+def test_nse_2027_holidays_are_listed():
+    from datetime import date
+    from services import market_calendar as mc
+    for d in (date(2027, 1, 26), date(2027, 3, 10), date(2027, 3, 22), date(2027, 3, 26), date(2027, 4, 14),
+              date(2027, 4, 15), date(2027, 4, 19), date(2027, 5, 17), date(2027, 6, 16), date(2027, 10, 29)):
+        assert mc.nse_open(d)[0] is False and d.weekday() < 5
+    assert mc.nse_open(date(2027, 1, 27))[0] is True
+    assert mc.year_listed("NSE", date(2027, 1, 4)) and not mc.year_listed("MCX", date(2027, 1, 4))

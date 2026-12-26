@@ -34,6 +34,18 @@ NSE_HOLIDAYS: dict[date, str] = {
     date(2026, 11, 10): "Diwali-Balipratipada",
     date(2026, 11, 24): "Prakash Gurpurb Sri Guru Nanak Dev",
     date(2026, 12, 25): "Christmas",
+    # 2027 (NSE trading holidays list; all fall on weekdays). Diwali Laxmi Pujan is a Muhurat-only
+    # evening session, which no strategy trades, so the day counts as closed.
+    date(2027, 1, 26): "Republic Day",
+    date(2027, 3, 10): "Id-Ul-Fitr (Ramadan Eid)",
+    date(2027, 3, 22): "Holi",
+    date(2027, 3, 26): "Good Friday",
+    date(2027, 4, 14): "Dr. Baba Saheb Ambedkar Jayanti",
+    date(2027, 4, 15): "Shri Ram Navami",
+    date(2027, 4, 19): "Shri Mahavir Jayanti",
+    date(2027, 5, 17): "Bakri Id",
+    date(2027, 6, 16): "Muharram",
+    date(2027, 10, 29): "Diwali Laxmi Pujan",
 }
 
 # date → (morning session open, evening session open, description). Weekday holidays only.
@@ -57,7 +69,9 @@ MCX_HOLIDAYS: dict[date, tuple[bool, bool, str]] = {
     date(2026, 12, 25): (False, False, "Christmas"),
 }
 
-LISTED_YEARS = {"NSE": {2026}, "MCX": {2026}}
+# MCX 2027 is not added yet (list not published/received): MCX jobs treat 2027 weekdays as trading days
+# and warn daily until it is.
+LISTED_YEARS = {"NSE": {2026, 2027}, "MCX": {2026}}
 MCX_EVENING_START = time(17, 0)
 
 # Which market each scheduler job belongs to (first matching prefix wins).
