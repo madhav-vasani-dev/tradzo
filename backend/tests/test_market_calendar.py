@@ -104,12 +104,12 @@ def test_open_market_runs_the_job(started, monkeypatch):
 def test_unlisted_year_runs_but_warns_once_a_day(started, monkeypatch):
     s, ran, logs = started
     job = s.get_job("sync_order_statuses")
-    _at(monkeypatch, 2027, 1, 4, 12, 5)
+    _at(monkeypatch, 2028, 1, 3, 12, 5)
     job.func()
     job.func()
     assert ran == [True, True]
     warns = [m for k, m in logs if k == "market_calendar"]
-    assert len(warns) == 1 and "2027" in warns[0]
+    assert len(warns) == 1 and "2028" in warns[0]
 
 
 def test_nse_2027_holidays_are_listed():
@@ -119,4 +119,8 @@ def test_nse_2027_holidays_are_listed():
               date(2027, 4, 15), date(2027, 4, 19), date(2027, 5, 17), date(2027, 6, 16), date(2027, 10, 29)):
         assert mc.nse_open(d)[0] is False and d.weekday() < 5
     assert mc.nse_open(date(2027, 1, 27))[0] is True
-    assert mc.year_listed("NSE", date(2027, 1, 4)) and not mc.year_listed("MCX", date(2027, 1, 4))
+    # MCX: the same days, closed for both sessions (no strategy trades them)
+    for d in (date(2027, 1, 26), date(2027, 10, 29), date(2027, 3, 22)):
+        assert mc.mcx_sessions(d)[:2] == (False, False)
+    assert mc.mcx_sessions(date(2027, 1, 27))[:2] == (True, True)
+    assert mc.year_listed("NSE", date(2027, 1, 4)) and mc.year_listed("MCX", date(2027, 1, 4))

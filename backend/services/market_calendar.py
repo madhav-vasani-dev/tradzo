@@ -67,11 +67,21 @@ MCX_HOLIDAYS: dict[date, tuple[bool, bool, str]] = {
     date(2026, 11, 10): (False, True, "Diwali-Balipratipada"),
     date(2026, 11, 24): (False, True, "Guru Nanak Jayanti"),
     date(2026, 12, 25): (False, False, "Christmas"),
+    # 2027: the same days as the NSE list. MCX may open its evening session (from 17:00) on some of
+    # them, but no strategy trades those days, so they are closed for both sessions.
+    date(2027, 1, 26): (False, False, "Republic Day"),
+    date(2027, 3, 10): (False, False, "Id-Ul-Fitr (Ramadan Eid)"),
+    date(2027, 3, 22): (False, False, "Holi"),
+    date(2027, 3, 26): (False, False, "Good Friday"),
+    date(2027, 4, 14): (False, False, "Dr. Baba Saheb Ambedkar Jayanti"),
+    date(2027, 4, 15): (False, False, "Shri Ram Navami"),
+    date(2027, 4, 19): (False, False, "Shri Mahavir Jayanti"),
+    date(2027, 5, 17): (False, False, "Bakri Id"),
+    date(2027, 6, 16): (False, False, "Muharram"),
+    date(2027, 10, 29): (False, False, "Diwali Laxmi Pujan"),
 }
 
-# MCX 2027 is not added yet (list not published/received): MCX jobs treat 2027 weekdays as trading days
-# and warn daily until it is.
-LISTED_YEARS = {"NSE": {2026, 2027}, "MCX": {2026}}
+LISTED_YEARS = {"NSE": {2026, 2027}, "MCX": {2026, 2027}}
 MCX_EVENING_START = time(17, 0)
 
 # Which market each scheduler job belongs to (first matching prefix wins).
