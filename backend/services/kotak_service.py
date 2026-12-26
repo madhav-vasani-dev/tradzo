@@ -647,13 +647,13 @@ def _session_from(handle_or_session: str | KotakSession) -> KotakSession:
 async def _send_throttled(method: str, url: str, **kw) -> Any:
     """`_send` with back-off on HTTP 429 (a throttled request was never accepted, so a
     retry — even of an order placement — cannot duplicate anything)."""
-    for attempt in range(3):
+    for attempt in range(4):
         try:
             return await _send(method, url, **kw)
         except KotakError as exc:
-            if exc.http_status != 429 or attempt == 2:
+            if exc.http_status != 429 or attempt == 3:
                 raise
-            await asyncio.sleep(0.6 * (attempt + 1))
+            await asyncio.sleep(0.25 * (attempt + 1))     # 0.25, 0.5, 0.75 s: stay inside the 1 s window
 
 
 async def _session_call(handle, method: str, path: str, *, jdata: dict | None = None,

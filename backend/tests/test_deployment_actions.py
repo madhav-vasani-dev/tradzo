@@ -116,7 +116,9 @@ def env(monkeypatch):
         db.data["userStrategies"][dep_id]["status"] = "disabled_today"
         return {"status": "disabled_today", "closed": 1, "skipped": 0}
 
-    monkeypatch.setattr(ex, "square_off_single_deployment", fake_square_off)
+    # Patch the UNLOCKED inner function: the real locking wrapper stays in play, so an action that
+    # re-takes the per-deployment lock it already holds hangs here (it did in production, 22 Dec 2026).
+    monkeypatch.setattr(ex, "_square_off_single_deployment", fake_square_off)
     db.data["users"] = {"u1": {"username": "Rahul"}, "u2": {"username": "Other"},
                         "adm": {"username": "Admin", "isAdmin": True}}
     db.data["userStrategies"] = {"d1": {"userId": "u1", "strategyId": "s-vwap", "strategyCode": "VWAP_INTRADAY",
@@ -131,7 +133,9 @@ def env(monkeypatch):
 
 
 def run(dep, action, who="u1", body=None):
-    return asyncio.run(da.perform(dep, action, da.actor_for(who), body))
+    async def go():
+        return await asyncio.wait_for(da.perform(dep, action, da.actor_for(who), body), 5)   # a deadlock fails fast
+    return asyncio.run(go())
 
 
 def dep(env, dep_id="d1"):
@@ -388,3 +392,20 @@ def test_public_view_never_contains_the_token(env):
     _add_source(env.db, "A", 1, "secret-token-value-123456")
     out = mds.public(mds.list_sources()[0])
     assert "secret" not in str(out)
+
+
+def test_action_gives_up_with_a_message_when_the_deployment_lock_is_stuck(env, monkeypatch):
+    """A stuck earlier action must not leave every later one loading forever."""
+    monkeypatch.setattr(da, "LOCK_WAIT_SECONDS", 0.05)
+
+    async def go():
+        lock = ex._squareoff_lock("d1")
+        await lock.acquire()                      # something else holds the deployment
+        try:
+            with pytest.raises(da.ActionError) as exc:
+                await da.perform("d1", "skip_today", da.actor_for("u1"), {})
+            assert exc.value.status == 409
+        finally:
+            lock.release()
+        assert (await da.perform("d1", "skip_today", da.actor_for("u1"), {}))["result"] == "skipped_today"
+    asyncio.run(go())

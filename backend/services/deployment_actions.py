@@ -23,6 +23,7 @@ Settings:
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime
 
@@ -144,11 +145,21 @@ USER_ACTIONS = {"turn_on", "turn_off", "cancel_turn_off", "skip_today", "undo_sk
 ADMIN_ACTIONS = {"lock", "unlock"}
 
 
+# How long an action waits for another action / square-off on the same deployment before giving up
+# with a message (instead of the page loading forever).
+LOCK_WAIT_SECONDS = 25.0
+
+
 async def perform(dep_id: str, action: str, actor: dict, body: dict | None = None) -> dict:
     body = body or {}
     if action not in USER_ACTIONS | ADMIN_ACTIONS:
         raise ActionError(f"Unknown action '{action}'.", 400)
-    async with ex._squareoff_lock(dep_id):
+    lock = ex._squareoff_lock(dep_id)
+    try:
+        await asyncio.wait_for(lock.acquire(), LOCK_WAIT_SECONDS)
+    except asyncio.TimeoutError:
+        raise ActionError("Another action on this strategy is still running. Please try again in a minute.", 409)
+    try:
         dep = load(dep_id)
         if dep.get("userId") != actor["uid"] and not actor["isAdmin"]:
             raise ActionError("You do not own this strategy deployment.", 403)
@@ -160,6 +171,8 @@ async def perform(dep_id: str, action: str, actor: dict, body: dict | None = Non
         result = await _ACTIONS[action](dep, actor, body)
         dep = load(dep_id)
         return {"result": result, "deployment": view(dep)}
+    finally:
+        lock.release()
 
 
 async def _turn_on(dep, actor, body):
@@ -180,7 +193,7 @@ async def _turn_off(dep, actor, body):
         return "turned_off"
     mode = body.get("openPositions")
     if mode == "exit_now":
-        summary = await ex.square_off_single_deployment(dep["id"])
+        summary = await ex._square_off_single_deployment(dep["id"])
         if summary.get("status") == "partial":
             raise ActionError(f"{summary.get('skipped', 0)} position(s) could not be closed and are still open, "
                               "so the strategy was NOT turned off. Retry, or close them in your broker app.")
@@ -240,7 +253,7 @@ async def _allow_entries(dep, actor, body):
 
 
 async def _exit_now(dep, actor, body):
-    summary = await ex.square_off_single_deployment(dep["id"])
+    summary = await ex._square_off_single_deployment(dep["id"])
     if summary.get("status") == "partial":
         raise ActionError(f"{summary.get('skipped', 0)} position(s) could not be closed and are still open "
                           "(see the Activity log). Tradzo keeps managing them: retry, or close them in your broker app.")

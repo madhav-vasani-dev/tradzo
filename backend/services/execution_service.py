@@ -1313,7 +1313,8 @@ async def execute_exit(retry: bool = False, strategy_codes: tuple[str, ...] | No
     closed = failed = 0
     closed_deployment_ids: set[str] = set()
 
-    for pos in open_positions:
+    async def _exit_one(pos: dict) -> None:
+        nonlocal closed, failed
         # The user switched this algo off: place NO automatic orders for it.
         stopped = _stopped_reason(pos.get("userStrategyId"))
         if stopped:
@@ -1330,13 +1331,13 @@ async def execute_exit(retry: bool = False, strategy_codes: tuple[str, ...] | No
                 paper=pos.get("isPaper", paper),
                 metadata={"deploymentStatus": stopped},
             )
-            continue
+            return
 
         # Take exclusive ownership before any broker call — a manual square-off or a
         # second /trigger-exit could otherwise be closing this same leg right now.
         if not position_service.claim_position_for_exit(pos["id"]):
             log.info("EOD exit: position %s is already being closed — skipping.", pos["id"])
-            continue
+            return
 
         # Use the position's own paper flag (set per-user at entry), not the global one.
         pos_paper = pos.get("isPaper", paper)
@@ -1397,7 +1398,7 @@ async def execute_exit(retry: bool = False, strategy_codes: tuple[str, ...] | No
                 )
                 closed += 1
                 closed_deployment_ids.add(pos.get("userStrategyId", ""))
-                continue
+                return
 
             sl_cancelled = bool(sl_order_id) and not pos_paper
             if not sl_order_id and not pos_paper and broker == "kotak":
@@ -1418,7 +1419,7 @@ async def execute_exit(retry: bool = False, strategy_codes: tuple[str, ...] | No
                 _record_closed_externally(pos, snap, today, user_name, pos_paper)
                 closed += 1
                 closed_deployment_ids.add(pos.get("userStrategyId", ""))
-                continue
+                return
 
             # Step 2: Get current LTP (prices the exit order and the PnL calculation)
             current_ltp = 0.0
@@ -1486,7 +1487,7 @@ async def execute_exit(retry: bool = False, strategy_codes: tuple[str, ...] | No
             if await _reconcile_failed_exit(pos, access_token, broker, pos_paper, today, user_name, "eod_exit"):
                 closed += 1
                 closed_deployment_ids.add(pos.get("userStrategyId", ""))
-                continue
+                return
             failed += 1
             # The SL was cancelled before the BUY — put protection back and record any
             # partial fill BEFORE releasing the claim, so the 15:29:30 retry sees true state.
@@ -1506,6 +1507,9 @@ async def execute_exit(retry: bool = False, strategy_codes: tuple[str, ...] | No
                 paper=pos_paper,
                 metadata={"error": str(exc)},
             )
+
+    # Every leg at once: one after another, the 2nd/3rd leg (or user) exited seconds late.
+    await asyncio.gather(*[_exit_one(p) for p in open_positions])
 
     # Mark all closed user deployments as trade_closed
     for dep_id in closed_deployment_ids:
